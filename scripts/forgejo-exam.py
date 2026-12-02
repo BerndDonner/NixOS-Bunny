@@ -100,6 +100,34 @@ class ForgejoClient:
                 return None
             raise
 
+    def is_collaborator(self, owner: str, repo: str, username: str) -> bool:
+        path = (
+            f"/api/v1/repos/{quote(owner, safe='')}/{quote(repo, safe='')}"
+            f"/collaborators/{quote(username, safe='')}"
+        )
+        try:
+            status, _ = self._request("GET", path)
+        except ForgejoError as exc:
+            if exc.status == 404:
+                return False
+            raise
+        if status != 204:
+            raise ForgejoError(status, f"Unexpected response while checking {username} on {owner}/{repo}")
+        return True
+
+    def collaborator_permission(self, owner: str, repo: str, username: str) -> str:
+        path = (
+            f"/api/v1/repos/{quote(owner, safe='')}/{quote(repo, safe='')}"
+            f"/collaborators/{quote(username, safe='')}/permission"
+        )
+        status, payload = self._request("GET", path)
+        if status != 200 or not isinstance(payload, dict):
+            raise ForgejoError(status, f"Unexpected permission response for {username} on {owner}/{repo}")
+        permission = payload.get("permission")
+        if permission not in ("none", "read", "write", "admin", "owner"):
+            raise ForgejoError(status, f"Unknown permission for {username} on {owner}/{repo}: {permission!r}")
+        return permission
+
     def add_collaborator(self, owner: str, repo: str, username: str) -> None:
         path = (
             f"/api/v1/repos/{quote(owner, safe='')}/{quote(repo, safe='')}"
@@ -198,7 +226,7 @@ def _student_rows(owner: str) -> tuple[list[CsvRow], int]:
     result: list[CsvRow] = []
 
     for row in rows:
-        require_fields(row, ["vm", "forgejo", "full_name"], command="create-repos")
+        require_fields(row, ["vm", "forgejo", "full_name", "course"], command="create-repos")
         login = row.raw["forgejo"].strip()
         if login.casefold() == owner.casefold():
             continue
@@ -237,122 +265,165 @@ def _checked_client(base_url: str, owner: str) -> ForgejoClient:
     return client
 
 
-def create_repos(*, dry_run: bool) -> int:
-    base_url, owner = _forgejo_settings()
-    exam_repo = _exam_repo()
-    exam = exam_repo.name
-    students, skipped_owner = _student_rows(owner)
+def _confirm(prompt: str) -> bool:
+    print(f"{prompt} [Y/n] ", end="", flush=True)
+    if _running_native_windows_python_in_git_bash():
+        shell_code = (
+            'IFS= read -r -s -n 1 key </dev/tty; '
+            'status=$?; [ "$status" -eq 0 ] || exit "$status"; printf "%s" "$key"'
+        )
+        result = subprocess.run(
+            ["bash", "-c", shell_code], stdout=subprocess.PIPE, text=True
+        )
+        if result.returncode in (130, -2):
+            raise KeyboardInterrupt
+        result.check_returncode()
+        key = result.stdout or "\n"
+    elif os.name == "nt":
+        import msvcrt
 
-    print(f"Exam repository : {exam_repo}")
-    print(f"Exam designation: {exam}")
-    print(f"Rollout mapping  : {LOCKDOWN_CSV}")
-    print(f"Forgejo          : {base_url}")
-    print(f"Owner            : {owner}")
-    print(f"Student repos    : {len(students)}")
-    if skipped_owner:
-        print(f"Teacher rows     : {skipped_owner} skipped ({owner})")
+        key = msvcrt.getwch()
+        if key in ("\x00", "\xe0"):
+            msvcrt.getwch()
+    else:
+        import termios
+        import tty
 
-    if dry_run:
-        print("\nDry run; no Forgejo requests will be made:")
-        for row in students:
-            login = row.raw["forgejo"].strip()
-            name = _repo_name(exam, login)
-            print(f"  CREATE private {owner}/{name}  <-  {row.vm} / {row.raw['full_name'].strip()}")
-            print(f"         {base_url.rstrip('/')}/{owner}/{name}.git")
-        return 0
+        fd = sys.stdin.fileno()
+        previous = termios.tcgetattr(fd)
+        try:
+            tty.setcbreak(fd)
+            key = sys.stdin.read(1)
+            if key == "\x1b":
+                termios.tcflush(fd, termios.TCIFLUSH)
+        finally:
+            termios.tcsetattr(fd, termios.TCSADRAIN, previous)
+        if not key:
+            raise EOFError("Terminal input closed")
+    if key == "\x03":
+        raise KeyboardInterrupt
+    accepted = key in ("y", "Y", " ", "\r", "\n")
+    print("yes" if accepted else "no")
+    return accepted
 
-    client = _checked_client(base_url, owner)
 
-    created = 0
-    existing = 0
-    for row in students:
-        student = row.raw["forgejo"].strip()
-        name = _repo_name(exam, student)
-        full_name = row.raw["full_name"].strip()
-        print(f"==> {owner}/{name} ({full_name})")
+def _process_student(
+    client: ForgejoClient,
+    *,
+    action: str,
+    owner: str,
+    exam: str,
+    row: CsvRow,
+    interactive: bool,
+) -> str:
+    login = row.raw["forgejo"].strip()
+    full_name = row.raw["full_name"].strip()
+    course = row.raw["course"].strip()
+    name = _repo_name(exam, login)
+    label = f"{full_name} ({course}, {owner}/{name})"
+    repo = client.get_repo(owner, name)
+    if repo is not None:
+        if repo.get("private") is not True:
+            raise RuntimeError(f"Repository {owner}/{name} is not private")
+        permissions = repo.get("permissions")
+        if not isinstance(permissions, dict) or permissions.get("admin") is not True:
+            raise RuntimeError(f"Administrative access to {owner}/{name} is required")
 
-        repo = client.get_repo(owner, name)
+    if action == "create-repos":
         if repo is not None:
-            if not bool(repo.get("private", False)):
-                raise RuntimeError(
-                    f"Existing repository {owner}/{name} is not private; refusing to continue"
-                )
-            print("    exists, private -- keep")
-            existing += 1
-            continue
-
+            return "already"
+        if interactive and not _confirm(f"Create {label}?"):
+            return "skipped"
         client.create_repo(
             name=name,
-            description=f"{exam} - Prüfungsrepo für {full_name} ({student})",
+            description=f"{exam} - Prüfungsrepo für {full_name} ({login})",
         )
-        print("    created private, empty repository")
-        created += 1
+        return "created"
 
-    print(f"\nDone: {created} created, {existing} already existed.")
-    print("No collaborators were granted and no Git content was pushed.")
-    return 0
+    if repo is None:
+        return "missing"
+
+    collaborator = client.is_collaborator(owner, name, login)
+    if action == "grant":
+        if collaborator and client.collaborator_permission(owner, name, login) in (
+            "write", "admin", "owner"
+        ):
+            return "already"
+        if interactive and not _confirm(f"Grant {label}?"):
+            return "skipped"
+        client.add_collaborator(owner, name, login)
+        return "granted"
+    if action == "revoke":
+        if not collaborator:
+            return "already"
+        if interactive and not _confirm(f"Revoke {label}?"):
+            return "skipped"
+        return "revoked" if client.remove_collaborator(owner, name, login) else "already"
+    raise AssertionError(action)
 
 
-def change_access(*, action: str, dry_run: bool) -> int:
+def run_action(*, action: str, dry_run: bool, interactive: bool) -> int:
     base_url, owner = _forgejo_settings()
     exam_repo = _exam_repo()
     exam = exam_repo.name
     students, skipped_owner = _student_rows(owner)
 
     print(f"Exam repository : {exam_repo}")
-    print(f"Exam designation: {exam}")
-    print(f"Rollout mapping  : {LOCKDOWN_CSV}")
-    print(f"Forgejo          : {base_url}")
-    print(f"Owner            : {owner}")
-    print(f"Action           : {action}")
-    print(f"Student repos    : {len(students)}")
+    print(f"Rollout mapping : {LOCKDOWN_CSV}")
+    print(f"Forgejo         : {base_url}")
+    print(f"Owner           : {owner}")
+    print(f"Action          : {action}")
+    print(f"Students        : {len(students)}")
     if skipped_owner:
-        print(f"Teacher rows     : {skipped_owner} skipped ({owner})")
+        print(f"Teacher rows    : {skipped_owner} skipped ({owner})")
 
     if dry_run:
-        print("\nDry run; no Forgejo requests will be made:")
+        print("\nDry run; no Forgejo requests will be made; candidates only:")
         for row in students:
             login = row.raw["forgejo"].strip()
-            name = _repo_name(exam, login)
-            verb = "GRANT write" if action == "grant" else "REVOKE"
-            print(f"  {verb:11} {login} -> {owner}/{name}")
+            print(f"  {action}: {row.raw['full_name']} ({row.raw['course']}) -> {owner}/{_repo_name(exam, login)}")
         return 0
 
+    if interactive and not (_running_native_windows_python_in_git_bash() or sys.stdin.isatty()):
+        raise RuntimeError("Interactive mode requires a terminal")
+
     client = _checked_client(base_url, owner)
-    changed = 0
-    already = 0
-    for row in students:
-        login = row.raw["forgejo"].strip()
-        name = _repo_name(exam, login)
-        repo = client.get_repo(owner, name)
-        if repo is None:
-            raise RuntimeError(
-                f"Missing exam repository {owner}/{name}; run create-repos first"
-            )
-        if not bool(repo.get("private", False)):
-            raise RuntimeError(
-                f"Existing repository {owner}/{name} is not private; refusing to continue"
-            )
+    counts = dict.fromkeys(("created", "granted", "revoked", "already", "missing", "skipped", "failed"), 0)
+    failures: list[str] = []
+    interrupted = False
+    try:
+        for row in students:
+            label = f"{row.raw['full_name']} ({row.raw['course']}, {row.raw['forgejo']})"
+            try:
+                status = _process_student(
+                    client, action=action, owner=owner, exam=exam,
+                    row=row, interactive=interactive,
+                )
+                counts[status] += 1
+                print(f"{status.upper():8} {label}")
+            except (EOFError, subprocess.CalledProcessError):
+                # Terminal input is unavailable; this is not a student-specific API error.
+                raise
+            except Exception as exc:
+                counts["failed"] += 1
+                message = f"{label}: {exc}"
+                failures.append(message)
+                print(f"ERROR    {message}", file=sys.stderr)
+    except KeyboardInterrupt:
+        interrupted = True
+        print("\nInterrupted; completed changes remain in effect.")
 
-        if action == "grant":
-            print(f"==> grant write: {login} -> {owner}/{name}")
-            client.add_collaborator(owner, name, login)
-            changed += 1
-        elif action == "revoke":
-            print(f"==> revoke: {login} -> {owner}/{name}")
-            if client.remove_collaborator(owner, name, login):
-                changed += 1
-            else:
-                print("    already absent")
-                already += 1
-        else:
-            raise AssertionError(action)
-
-    if action == "grant":
-        print(f"\nDone: write access granted/confirmed for {changed} students.")
-    else:
-        print(f"\nDone: {changed} revoked, {already} already absent.")
-    return 0
+    print("\nSummary:")
+    changed = {"create-repos": "created", "grant": "granted", "revoke": "revoked"}[action]
+    for status in (changed, "already", "missing", "skipped", "failed"):
+        print(f"  {status:8}: {counts[status]}")
+    if failures:
+        print("\nFailed operations:")
+        for message in failures:
+            print(f"  {message}")
+    if interrupted:
+        return 130
+    return 1 if failures else 0
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -360,35 +431,25 @@ def build_parser() -> argparse.ArgumentParser:
         description="Manage per-student Forgejo repositories for lockdown exams."
     )
     sub = parser.add_subparsers(dest="command", required=True)
-
-    create = sub.add_parser(
-        "create-repos",
-        help="Create one private empty repository per student in rollout-lockdown.csv.",
-    )
-    create.add_argument("--dry-run", action="store_true")
-
-    grant = sub.add_parser(
-        "grant",
-        help="Grant each student write access only to their personal exam repository.",
-    )
-    grant.add_argument("--dry-run", action="store_true")
-
-    revoke = sub.add_parser(
-        "revoke",
-        help="Remove each student's access to their personal exam repository.",
-    )
-    revoke.add_argument("--dry-run", action="store_true")
+    for command, help_text in (
+        ("create-repos", "Create missing private empty repositories."),
+        ("grant", "Grant write access to existing exam repositories."),
+        ("revoke", "Remove existing exam repository access."),
+    ):
+        child = sub.add_parser(command, help=help_text)
+        child.add_argument("--dry-run", action="store_true")
+        child.add_argument("-i", "--interactive", action="store_true",
+                           help="Confirm each pending operation with a single key.")
     return parser
+
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
-        if args.command == "create-repos":
-            return create_repos(dry_run=args.dry_run)
-        if args.command in {"grant", "revoke"}:
-            return change_access(action=args.command, dry_run=args.dry_run)
-        raise AssertionError(f"Unhandled command: {args.command}")
-    except (FileNotFoundError, ValueError, RuntimeError, ForgejoError) as exc:
+        return run_action(action=args.command, dry_run=args.dry_run, interactive=args.interactive)
+    except KeyboardInterrupt:
+        return 130
+    except (OSError, EOFError, ValueError, RuntimeError, subprocess.CalledProcessError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
 
