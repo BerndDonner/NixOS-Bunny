@@ -183,9 +183,10 @@ backup first, because the manual golden contains work that is not reproducible.
 `[workflow].mode` selects one output family. Classroom uses
 `scripts/config/rollout.csv` and `bunnyXX.*`; lockdown uses
 `scripts/config/rollout-lockdown.csv` and `bunnyXX-lockdown.*`. `[workflow].arch`
-selects `amd64` or `arm64`; lockdown/exam images are amd64-only. Classroom ARM64
-`build-vms` builds only the students listed as `macos-arm64` in
-`scripts/config/private-devices.csv`. The lockdown CSV is a deployment/exam
+selects `amd64` or `arm64` for both modes. Set it to `amd64` for the Windows
+school PCs. Classroom ARM64 `build-vms` builds only students listed as
+`macos-arm64` in `scripts/config/private-devices.csv`. Lockdown selects from
+the exam CSV on either architecture. The lockdown CSV is a deployment/exam
 selection and must be created/reviewed for the actual exam. It is **not** used
 to generate `hosts/bunnyXX.nix`.
 

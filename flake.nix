@@ -23,12 +23,9 @@
       imageDiskSizeGiB = toolConfig.images.disk_size_gib;
       forgejoHost = toolConfig.forgejo.host;
       nixosBunnyBootstrapRepo = toolConfig.provisioning.nixos_bunny_bootstrap_repo;
-      targetMode = toolConfig.workflow.mode;
       targetArch = toolConfig.workflow.arch;
       targetSystem =
-        if targetMode == "lockdown" && targetArch == "arm64" then
-          throw "Lockdown/exam images are amd64-only"
-        else if targetArch == "amd64" then x86System
+        if targetArch == "amd64" then x86System
         else if targetArch == "arm64" then armSystem
         else throw "Unsupported [workflow].arch in scripts/config/config.toml: ${targetArch}";
 
@@ -96,19 +93,16 @@
           value = mkHost { inherit host; };
         }) ids);
 
-      # Lockdown is exam infrastructure and deliberately exists only for amd64.
+      # Lockdown hosts use the same configured architecture as classroom hosts.
       lockdownConfs =
-        if targetArch == "amd64" then
-          builtins.listToAttrs (map (baseHost: {
-            name = "${baseHost}-lockdown";
-            value = mkHost {
-              host = "${baseHost}-lockdown";
-              inherit baseHost;
-              lockdown = true;
-            };
-          }) ids)
-        else
-          {};
+        builtins.listToAttrs (map (baseHost: {
+          name = "${baseHost}-lockdown";
+          value = mkHost {
+            host = "${baseHost}-lockdown";
+            inherit baseHost;
+            lockdown = true;
+          };
+        }) ids);
 
       nixosConfs = normalConfs // lockdownConfs;
 
@@ -118,9 +112,7 @@
         else
           nixosConfs.${host}.config.system.build.diskoImages;
 
-      packageHosts =
-        ids
-        ++ lib.optionals (targetArch == "amd64") (map (host: "${host}-lockdown") ids);
+      packageHosts = builtins.attrNames nixosConfs;
 
       targetPackages =
         let
@@ -135,8 +127,6 @@
             # deployment formats such as VMDK are exported only after build-vms.
             qcow2 = imageFor "bunny";
             default = imageFor "bunny";
-          }
-          // lib.optionalAttrs (targetArch == "amd64") {
             qcow2-lockdown = imageFor "bunny-lockdown";
           };
     in {

@@ -29,10 +29,10 @@
 # "lockdown"  uses scripts/config/rollout-lockdown.csv and bunnyXX-lockdown.* images.
 mode = "classroom"
 
-# Guest/image architecture. This is deliberately explicit; there is no legacy
-# default. Supported values are "amd64" and "arm64". Lockdown/exam images are
-# amd64-only. For classroom arm64, build-vms selects only macos-arm64 entries
-# from scripts/config/private-devices.csv.
+# Guest/image architecture for both modes: "amd64" or "arm64".
+# Set "amd64" when preparing images for the Windows school PCs.
+# Classroom arm64 selects macos-arm64 entries from scripts/config/private-devices.csv.
+# Lockdown uses scripts/config/rollout-lockdown.csv on either architecture.
 arch = "arm64"
 
 [paths]

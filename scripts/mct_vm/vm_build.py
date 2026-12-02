@@ -519,7 +519,7 @@ def _final_pair_state(disk: Path, vars_file: Path) -> str:
 def build_vms(cfg: AppConfig) -> int:
     rows = _selected_rows(cfg)
     if not rows:
-        source = cfg.private_devices_file if cfg.arch == "arm64" else cfg.assignments_file
+        source = cfg.build_selection_file
         print(f"WARN: no VMs selected from {source}")
         return 0
 

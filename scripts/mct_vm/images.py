@@ -135,7 +135,7 @@ def _build_qcow2_zst(cfg: AppConfig, row: CsvRow) -> None:
 def build_rollout_images(cfg: AppConfig) -> int:
     rows = _selected_rows(cfg)
     if not rows:
-        source = cfg.private_devices_file if cfg.arch == "arm64" else cfg.assignments_file
+        source = cfg.build_selection_file
         warn(f"No VMs selected from {source}")
         return 0
 
@@ -162,9 +162,7 @@ def build_rollout_images(cfg: AppConfig) -> int:
         _need_cmd("zstd")
         _need_cmd("qemu-img")
 
-    # VMDK.ZST is the deployment artifact for the classroom Windows rollout
-    # and for private VMware/Fusion devices. Therefore every active amd64 VM and
-    # every selected arm64 VM gets one.
+    # Export every selected VM as VMDK.ZST on its configured architecture.
     for row in rows:
         _build_vmdk_zst(cfg, row)
 

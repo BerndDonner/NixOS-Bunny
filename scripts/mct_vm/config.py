@@ -95,6 +95,12 @@ class AppConfig:
         return CONFIG_DIR / "private-devices.csv"
 
     @property
+    def build_selection_file(self) -> Path:
+        if self.mode == "classroom" and self.arch == "arm64":
+            return self.private_devices_file
+        return self.assignments_file
+
+    @property
     def nix_system(self) -> str:
         return "x86_64-linux" if self.arch == "amd64" else "aarch64-linux"
 
@@ -261,10 +267,6 @@ def load_config(path: Path = CONFIG_PATH) -> AppConfig:
     arch = _required_str(workflow, "arch", "workflow").lower()
     if arch not in {"amd64", "arm64"}:
         raise ValueError("config.toml: [workflow].arch must be 'amd64' or 'arm64'")
-    if mode == "lockdown" and arch != "amd64":
-        raise ValueError(
-            "config.toml: lockdown images are exam infrastructure and must use arch='amd64'"
-        )
 
     vm_images_root = _path(_required_str(paths, "vm_images_root", "paths"))
     vm_images_dir = vm_images_root / arch

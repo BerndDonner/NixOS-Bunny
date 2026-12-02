@@ -75,7 +75,7 @@ def _remove_all_downstream(cfg: AppConfig) -> None:
 def reset_rollout_images(cfg: AppConfig) -> int:
     vms = _selected_vms(cfg)
     if not vms:
-        source = cfg.private_devices_file if cfg.arch == "arm64" else cfg.assignments_file
+        source = cfg.build_selection_file
         print(f"WARN: no VMs selected from {source}")
         return 0
     print(f"Reset rollout images for mode={cfg.mode}: {', '.join(vms)}")
@@ -87,7 +87,7 @@ def reset_rollout_images(cfg: AppConfig) -> int:
 def reset_vms(cfg: AppConfig) -> int:
     vms = _selected_vms(cfg)
     if not vms:
-        source = cfg.private_devices_file if cfg.arch == "arm64" else cfg.assignments_file
+        source = cfg.build_selection_file
         print(f"WARN: no VMs selected from {source}")
         return 0
     print(f"Reset built VMs for mode={cfg.mode}: {', '.join(vms)}")

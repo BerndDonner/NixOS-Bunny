@@ -112,13 +112,12 @@ def validate_private_devices(cfg: AppConfig) -> list[PrivateDevice]:
 def active_build_rows(cfg: AppConfig) -> list[CsvRow]:
     """Return the VM rows that should be built for the active architecture.
 
-    amd64 keeps the existing classroom/lockdown selection from the active
-    rollout CSV. arm64 classroom builds are demand-driven: only VMs with a
-    private arm64 profile are built. The normal vms_include/vms_exclude
-    filters are applied afterwards in both cases.
+    Lockdown uses the exam assignments on both architectures. Classroom ARM64
+    builds select only VMs with a private ARM64 profile. All builds apply the
+    vms_include/vms_exclude filters afterwards.
     """
-    if cfg.arch == "arm64":
-        # load_config already forbids lockdown+arm64.
+    source = cfg.build_selection_file
+    if source == cfg.private_devices_file:
         wanted_vms = {
             device.vm
             for device in validate_private_devices(cfg)
@@ -130,7 +129,7 @@ def active_build_rows(cfg: AppConfig) -> list[CsvRow]:
             if row.vm in wanted_vms
         ]
     else:
-        rows = read_rollout_csv(cfg.assignments_file).active_rows()
+        rows = read_rollout_csv(source).active_rows()
 
     return select_rows(
         rows,
