@@ -1,30 +1,15 @@
-# Golden image / 2026-27
+# Remaining work and acceptance checks
 
-Current lifecycle is config-driven through `scripts/config/config.toml` and
-`scripts/mct-vm.py`.
+See [README.md](../README.md) for the image lifecycle.
 
-Normal classroom build:
-
-1. Review `scripts/config/config.toml`, especially `[workflow]`, `[golden_image]` and `[run]`.
-2. Review/update `scripts/config/rollout-bunny.csv` and run `./scripts/mct-vm.py generate-hosts` if identities changed.
-3. Run `./scripts/mct-vm.py build-golden`.
-4. Work through `doc/golden-manual-checklist.md` in the visible VM and shut it down cleanly.
-5. Run `./scripts/mct-vm.py finalize-golden`.
-6. Run `./scripts/mct-vm.py build-vms` (pilot with `[run].vms_include` first if desired).
-7. Run `./scripts/mct-vm.py build-rollout-images`.
-8. Run `./scripts/mct-vm.py stage-rollout`, then `python scripts\\mct-vm.py rollout` on the Windows teacher PC.
-
-Intentional rollback uses `reset-golden`, `reset-finalized-golden`, `reset-vms`
-or `reset-rollout-images`. Reset commands only remove/invalidate artifacts; they
-never run the corresponding build automatically.
-
-## Lockdown before first/second exam
+## Acceptance checks before deployment
 
 - `scripts/config/rollout-sharky.csv` must be created/reviewed for the actual exam seating/selection.
 - `[lockdown].source` must resolve to the clean local exam Git repository for each selected course under ignored `repos/`.
-- Pilot-test one lockdown VM end-to-end: local Git-bundle copy, final lockdown switch, old-generation removal, bootloader update, firewall validation and cold boot.
+- Pilot-test one classroom and one lockdown VM end-to-end on AMD64; repeat on ARM64 if that architecture is used. Check identity, selected branch, VS Code workspace, Arduino compile/upload, and Git origin. For lockdown, verify final switch, old-generation removal, bootloader update, firewall validation and cold boot.
 - Lockdown sudo is hardened: `student` is removed from `wheel`; only the exact password-protected firewall-stop command is allowed. Verify the shared fallback password before the exam.
-- Git/HTTPS is the normal exam submission path; pilot-test create-repos -> build-vms origin -> grant -> git pub -> revoke end-to-end.
+- Git/HTTPS is the normal exam submission path; pilot-test create-repos -> build-vms origin -> grant -> git push -> revoke end-to-end.
+- In a cold-booted lockdown VM, test Forgejo HTTPS and `ai.donner-lab.org:11434` (if AI is running), and confirm unrelated HTTPS destinations are blocked. Test `git pull` of a content-only learning-path update followed by `nix run`, including after garbage collection. Test the fallback sudo command separately and verify that normal administrative sudo is denied.
 
 ## Remaining cleanup
 

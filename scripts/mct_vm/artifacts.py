@@ -11,7 +11,7 @@ _HEX64_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 
 @dataclass(frozen=True)
 class ImageArtifacts:
-    """Canonical names for all files belonging to one finished Bunny VM.
+    """Canonical names for all files belonging to one finished VM.
 
     Final filenames are success markers. Work-in-progress files use the
     ``.building`` infix and may be discarded automatically after an interrupted
@@ -20,11 +20,10 @@ class ImageArtifacts:
     """
 
     vm: str
-    suffix: str = ""
 
     @property
     def stem(self) -> str:
-        return f"{self.vm}{self.suffix}"
+        return self.vm
 
     @property
     def qcow2_name(self) -> str:
@@ -133,11 +132,11 @@ class ImageArtifacts:
         )
 
 
-def image_artifacts(vm: str, suffix: str = "") -> ImageArtifacts:
+def image_artifacts(vm: str) -> ImageArtifacts:
     vm = vm.strip()
     if not vm:
         raise ValueError("VM name must not be empty")
-    return ImageArtifacts(vm=vm, suffix=suffix)
+    return ImageArtifacts(vm=vm)
 
 
 def sha256_file(path: Path) -> str:

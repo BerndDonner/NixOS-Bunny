@@ -12,7 +12,8 @@ VMware images and checksum sidecars:
 ./scripts/mct-vm.py build-rollout-images
 ```
 
-For every selected active VM this produces the committed VMware pair:
+For every selected active VM this produces the committed VMware pair
+(example classroom hostname):
 
 ```text
 bunny12.vmdk.zst
@@ -55,7 +56,7 @@ windows_vm_directory = 'C:\Virtual_Machines'
 `stage-rollout` always stages **all active school VMs**; `[run].vms_include` /
 `vms_exclude` are intentionally ignored. The root `images/` set is always the
 amd64 Windows school rollout. In classroom mode, `private-devices.csv` is also
-resolved against `rollout-classroom.csv` and a self-contained `private/` tree is staged
+resolved against the configured classroom assignments and a self-contained `private/` tree is staged
 with the required amd64/arm64 artifacts.
 
 ```text

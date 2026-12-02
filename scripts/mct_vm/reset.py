@@ -40,9 +40,9 @@ def _remove_vm_family(cfg: AppConfig, *, vms: list[str], include_vm: bool) -> No
 
 
 def _remove_all_downstream(cfg: AppConfig) -> None:
-    # Every derived Bunny artifact for one golden lineage lives below one
+    # Every derived VM artifact for one golden lineage lives below one
     # dedicated directory. Resetting that golden must never touch another
-    # lineage that happens to contain VMs with the same bunnyXX names.
+    # lineage that happens to contain VMs with the same hostnames.
     tree = cfg.vm_artifacts_dir
     if not tree.exists():
         return

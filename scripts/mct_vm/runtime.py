@@ -4,6 +4,7 @@ import os
 import shlex
 import shutil
 import socket
+import stat
 import subprocess
 import time
 from pathlib import Path
@@ -19,6 +20,23 @@ SHUTDOWN_TIMEOUT = 120
 def need_cmd(name: str) -> None:
     if shutil.which(name) is None:
         raise FileNotFoundError(f"Missing required command in PATH: {name}")
+
+
+def copy_qcow2(src: Path, dst: Path) -> None:
+    subprocess.run(
+        ["cp", "--reflink=auto", "--sparse=always", str(src), str(dst)],
+        check=True,
+    )
+    # Nix store paths are read-only. GNU cp preserves those mode bits when
+    # creating the destination, but QEMU needs to open the working QCOW2
+    # read/write. Keep the copied image private while restoring owner write.
+    dst.chmod(dst.stat().st_mode | stat.S_IWUSR)
+
+
+def copy_plain(src: Path, dst: Path) -> None:
+    subprocess.run(["cp", "--reflink=auto", str(src), str(dst)], check=True)
+    # UEFI VARS files are mutable VM state and must always be writable.
+    dst.chmod(dst.stat().st_mode | stat.S_IWUSR)
 
 
 def qemu_script_path() -> Path:

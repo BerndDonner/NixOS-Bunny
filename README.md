@@ -1,9 +1,9 @@
 # NixOS-Bunny — MCT VM configuration
 
-NixOS configuration for the Microcontrollertechnik classroom VMs.
+NixOS configuration for Microcontrollertechnik classroom and exam VMs.
 
-The repository builds the generic/golden Bunny image and the later
-host-specific `bunny00`, `bunny01`, ... configurations. It is intentionally
+The repository builds a shared `golden` image and derives classroom (`bunnyXX`)
+and exam (`sharkyXX`) VMs from it. It is intentionally
 separate from the generated course repositories (`MCT_I3A`, `MCT_E3A`, ...):
 Bunny provides OS/user/Git identity and recovery tooling; the course repository
 provides `upmaster`,
@@ -11,7 +11,8 @@ pre-commit policy and VS Code course protection.
 
 ## Git identity model
 
-`scripts/config/rollout-classroom.csv` contains the human identity, technical Forgejo login and course:
+The assignment CSVs configured under `[classroom]` and `[lockdown]` contain
+the human identity, technical Forgejo login and course:
 
 ```text
 full_name -> Git user.name
@@ -177,8 +178,11 @@ backup first, because the manual golden contains work that is not reproducible.
 
 The active mode and architecture are selected under `[workflow]`.
 Each mode has a host prefix, an assignment CSV and a repository source in
-`config.toml`. IDs in the assignment files are two-digit strings; the
-hostname is the mode's prefix plus the ID. Both assignment files can use
+`config.toml`. Assignment paths are relative to `scripts/config/`; other relative paths are
+resolved as documented in `config.toml`. The exact CSV header is
+`pcname,id,course,forgejo,full_name,email`. IDs are two-digit strings; the
+hostname is the mode's prefix plus the ID. Prefix the PC field with `#` to
+disable a row. Both assignment files can use
 different PC mappings; matching IDs must agree on identity and course.
 
 Classroom ARM64 builds select private macOS devices; lockdown builds use
@@ -234,8 +238,7 @@ built from the local flake, but the Golden VM later clones that published
 repository into `/home/student/NixOS-Bunny`; those two states must therefore be
 identical.
 
-`build-golden` now owns the former external `nix build .#qcow2` step as well as
-the former `prepare-golden` automation. It:
+`build-golden`:
 
 1. runs `nix build .#qcow2 --no-link --print-out-paths`;
 2. copies the single QCOW2 build result to
@@ -282,8 +285,7 @@ manual source.
 ./scripts/mct-vm.py build-vms
 ```
 
-This replaces the old public `clone` + `individualize` split. For every selected
-VM without a final QCOW2/UEFI pair it copies the finalized golden to a
+For every selected VM without a final QCOW2/UEFI pair it copies the finalized golden to a
 `.building` pair, provisions and validates it, shuts it down, and only then
 renames the pair to the final host-specific names. A final pair therefore means the
 whole VM build succeeded. A stale `.building` pair from an interrupted run is
@@ -301,9 +303,6 @@ during image creation. If the remote student branch already exists, normal
 `git push` creates it.
 The classroom setup script is required. Existing student branches are restored
 from the bundle before running it.
-
-Local Git and password regression tests: `python3 -m unittest discover -s tests`
-(run from the repository root with Git, Bash and jq installed).
 
 For lockdown, the source is selected per course from `[lockdown].source`
 (e.g. `repos/SA1_{course}`). Each source must be a clean local Git
@@ -371,7 +370,8 @@ python3 scripts/forgejo-exam.py revoke
 
 All commands accept `-i` to confirm each pending action with one key
 (Y/y/space/Enter accept, another regular key skips) and `--dry-run` for
-a candidate preview without API requests. Teacher rows are skipped.
+a candidate preview without API requests. Set `FORGEJO_TOKEN` or enter the
+owner token at the hidden prompt. Teacher rows are skipped.
 Creation leaves repositories private and empty. Grant and revoke skip
 missing repositories and use the actual collaborator state. Errors are
 reported per student and summarized with a nonzero exit status.
@@ -422,8 +422,7 @@ sidecar. ARM64 classroom builds contain only the `macos-arm64` students and
 therefore produce their Fusion VMDKs. The checksum always belongs to the packed
 `.zst` file.
 
-The temporary VMDK is removed after successful compression. Old legacy `.vmdk`
-files are removed by `reset-rollout-images` but are never trusted as build state.
+The temporary VMDK is removed after successful compression.
 
 ### Reset semantics
 
@@ -435,7 +434,7 @@ files are removed by `reset-rollout-images` but are never trusted as build state
   `.finalizing`/`.finalized` and all locally derived classroom/lockdown VM and
   rollout artifacts.
 - `reset-golden`: backs up any stable/in-progress manual golden under
-  `VM_DIR/backups/golden/<timestamp>/`, removes finalized and all downstream
+  `<vm_images_root>/<arch>/backups/<golden-stem>/<timestamp>/`, removes finalized and all downstream
   local artifacts, and leaves rebuilding to a later `build-golden` command.
 
 Reset commands do not delete already staged SSD contents or touch remote school
@@ -466,9 +465,8 @@ On the Windows teacher PC:
 python scripts\mct-vm.py rollout
 ```
 
-`rollout` retains its existing SHA-marker logic. `redeploy_even_if_current`
-remains a rollout-only control; the old persistent `recreate_existing_images`
-option has been removed.
+For Windows prerequisites and verification details, see
+[doc/README_rollout.md](doc/README_rollout.md).
 
 ## First-boot bootstrap of NixOS-Bunny
 
@@ -507,4 +505,10 @@ sudo systemctl restart mct-bootstrap-nixos-bunny.service
 - `scripts/mct_vm/stage.py` — verified self-contained rollout-SSD staging
 - `scripts/mct-vm.py` — single entry point for image preparation and rollout
 - `scripts/flake.nix` — separate development shell for the management tools
-- `scripts/config/rollout-classroom.csv` — authoritative classroom assignment/inventory input
+- `scripts/config/rollout-bunny.csv`, `scripts/config/rollout-sharky.csv` — assignment inputs
+
+## Tests
+
+Run `python3 -m unittest discover -s tests` from the repository root with Git,
+Bash and jq installed. Local tests do not replace the real VM acceptance checks
+in [doc/TODO](doc/TODO).

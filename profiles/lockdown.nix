@@ -115,9 +115,10 @@
 
         dns_rules="$(build_dns_rules)"
 
-        nft flush ruleset
-
+        # Replace the rules atomically: a failed transaction must leave the
+        # previous restrictive ruleset intact.
         nft -f - <<NFT_EOF
+      flush ruleset
       table inet mct_exam {
         chain input {
           type filter hook input priority 0; policy drop;

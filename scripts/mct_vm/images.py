@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import shutil
 import subprocess
 from pathlib import Path
 
@@ -8,19 +7,11 @@ from .artifacts import image_artifacts, verify_checksum_sidecar, write_checksum_
 from .config import AppConfig
 from .csv_model import CsvRow, require_fields
 from .private_devices import active_build_rows, validate_private_devices
+from .runtime import need_cmd
 
 
 def warn(message: str) -> None:
     print(f"WARN:  {message}")
-
-
-def _need_cmd(name: str) -> None:
-    if shutil.which(name) is None:
-        raise FileNotFoundError(f"Missing required command in PATH: {name}")
-
-
-def _selected_rows(cfg: AppConfig) -> list[CsvRow]:
-    return active_build_rows(cfg)
 
 
 def _prepare_output_pair(*, image: Path, sidecar: Path, label: str, dry_run: bool) -> bool:
@@ -133,7 +124,7 @@ def _build_qcow2_zst(cfg: AppConfig, row: CsvRow) -> None:
 
 
 def build_rollout_images(cfg: AppConfig) -> int:
-    rows = _selected_rows(cfg)
+    rows = active_build_rows(cfg)
     if not rows:
         source = cfg.build_selection_file
         warn(f"No VMs selected from {source}")
@@ -155,12 +146,9 @@ def build_rollout_images(cfg: AppConfig) -> int:
                 f"Missing finished VM for {row.vm}: {qcow2}. Run build-vms first."
             )
 
-    if cfg.run.dry_run:
-        # Still validate private-devices.csv below so dry-run catches bad input.
-        pass
-    else:
-        _need_cmd("zstd")
-        _need_cmd("qemu-img")
+    if not cfg.run.dry_run:
+        need_cmd("zstd")
+        need_cmd("qemu-img")
 
     # Export every selected VM as VMDK.ZST on its configured architecture.
     for row in rows:

@@ -3,10 +3,9 @@ r"""
 mct-vm rollout — MCT VM Rollout (VMware)
 
 CSV format is the canonical MCT rollout CSV:
-  pcname,vm,course,forgejo,full_name,email
+  pcname,id,course,forgejo,full_name,email
 
-The deployment filename is derived centrally from the VM name and workflow
-suffix. The expected SHA256 is read from the sidecar next to the image, e.g.:
+The deployment filename is derived from the VM name (host prefix plus ID). The expected SHA256 is read from the sidecar next to the image, e.g.:
   images\bunny00.vmdk.zst
   images\bunny00.vmdk.zst.sha256
 

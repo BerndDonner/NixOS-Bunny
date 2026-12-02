@@ -3,7 +3,6 @@ from __future__ import annotations
 import json
 import shlex
 import shutil
-import stat
 import subprocess
 import sys
 import tarfile
@@ -12,6 +11,8 @@ from pathlib import Path, PurePosixPath
 
 from .config import AppConfig, REPO_ROOT
 from .runtime import (
+    copy_qcow2,
+    copy_plain,
     pid_alive,
     poweroff_guest,
     ssh_base,
@@ -32,23 +33,6 @@ def _home_overlay_tar_filter(member: tarfile.TarInfo) -> tarfile.TarInfo | None:
     if any(part in GIT_MANAGEMENT_NAMES for part in parts):
         return None
     return member
-
-
-def _copy_qcow2(src: Path, dst: Path) -> None:
-    subprocess.run(
-        ["cp", "--reflink=auto", "--sparse=always", str(src), str(dst)],
-        check=True,
-    )
-    # Nix store paths are read-only. GNU cp preserves those mode bits when
-    # creating the destination, but QEMU needs to open the working QCOW2
-    # read/write. Keep the copied image private while restoring owner write.
-    dst.chmod(dst.stat().st_mode | stat.S_IWUSR)
-
-
-def _copy_plain(src: Path, dst: Path) -> None:
-    subprocess.run(["cp", "--reflink=auto", str(src), str(dst)], check=True)
-    # UEFI VARS files are mutable VM state and must always be writable.
-    dst.chmod(dst.stat().st_mode | stat.S_IWUSR)
 
 
 def _ensure_qcow2_capacity(image: Path, *, size_gib: int) -> None:
@@ -467,7 +451,7 @@ def build_golden(cfg: AppConfig) -> int:
     cfg.vm_images_dir.mkdir(parents=True, exist_ok=True)
     built = _nix_build_generic_qcow2(cfg)
     print(f"Copying Nix QCOW2 {built} -> {cfg.golden_building_image}")
-    _copy_qcow2(built, cfg.golden_building_image)
+    copy_qcow2(built, cfg.golden_building_image)
     _ensure_qcow2_capacity(
         cfg.golden_building_image,
         size_gib=cfg.image_disk_size_gib,
@@ -595,8 +579,8 @@ def finalize_golden(cfg: AppConfig) -> int:
     # attempt. Always start from the protected manual golden.
     cfg.golden_finalizing_image.unlink(missing_ok=True)
     cfg.golden_finalizing_vars.unlink(missing_ok=True)
-    _copy_qcow2(cfg.golden_image, cfg.golden_finalizing_image)
-    _copy_plain(cfg.golden_vars, cfg.golden_finalizing_vars)
+    copy_qcow2(cfg.golden_image, cfg.golden_finalizing_image)
+    copy_plain(cfg.golden_vars, cfg.golden_finalizing_vars)
 
     qemu = start_qemu(
         arch=cfg.arch,

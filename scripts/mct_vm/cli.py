@@ -3,6 +3,7 @@ from __future__ import annotations
 import sys
 
 from .config import CONFIG_PATH, AppConfig, load_config, print_run_controls
+from .csv_model import read_rollout_csv
 from .golden import build_golden, finalize_golden
 from .images import build_rollout_images
 from .vm_build import build_vms
@@ -50,7 +51,8 @@ def _config_check(cfg: AppConfig) -> int:
     print(f"  mode                    : {cfg.mode}")
     print(f"  architecture            : {cfg.arch}")
     print(f"  VM assignments          : {cfg.assignments_file}")
-    print(f"  host identity source    : {cfg.classroom_assignments}")
+    print(f"  classroom assignments   : {cfg.classroom_assignments}")
+    print(f"  lockdown assignments    : {cfg.lockdown_assignments}")
     print(f"  private devices         : {cfg.private_devices_file}")
     print(f"  VM image root           : {cfg.vm_images_root}")
     print(f"  architecture image dir  : {cfg.vm_images_dir}")
@@ -93,8 +95,6 @@ def _config_check(cfg: AppConfig) -> int:
     if cfg.student_home_content is not None and not cfg.student_home_content.is_dir():
         print(f"WARN: student_home_content is not a directory: {cfg.student_home_content}")
     if cfg.mode == "lockdown":
-        from .csv_model import read_rollout_csv
-
         rows = read_rollout_csv(cfg.lockdown_assignments, host_prefix=cfg.lockdown_prefix).active_rows()
         for course in sorted({row.raw["course"] for row in rows}):
             repo = cfg.exam_source(course)

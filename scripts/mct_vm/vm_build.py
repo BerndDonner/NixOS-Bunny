@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import getpass
 import shlex
-import stat
 import subprocess
 import sys
 import tempfile
@@ -16,6 +15,8 @@ from .csv_model import CsvRow, require_fields
 from .private_devices import active_build_rows
 from . import learning_path
 from .runtime import (
+    copy_qcow2,
+    copy_plain,
     check_ssh_port_free,
     poweroff_guest,
     reboot_guest,
@@ -28,10 +29,6 @@ from .runtime import (
 )
 
 
-def _selected_rows(cfg: AppConfig) -> list[CsvRow]:
-    return active_build_rows(cfg)
-
-
 def _format_url(template: str, *, repo: str, course: str) -> str:
     try:
         return template.format(repo=repo, course=course)
@@ -40,19 +37,6 @@ def _format_url(template: str, *, repo: str, course: str) -> str:
             f"Unknown placeholder in URL template {template!r}: {exc}. "
             "Supported placeholders are {repo} and {course}."
         ) from exc
-
-
-def _copy_qcow2(src: Path, dst: Path) -> None:
-    subprocess.run(
-        ["cp", "--reflink=auto", "--sparse=always", str(src), str(dst)],
-        check=True,
-    )
-    dst.chmod(dst.stat().st_mode | stat.S_IWUSR)
-
-
-def _copy_plain(src: Path, dst: Path) -> None:
-    subprocess.run(["cp", "--reflink=auto", str(src), str(dst)], check=True)
-    dst.chmod(dst.stat().st_mode | stat.S_IWUSR)
 
 
 def _append_log(log_path: Path, text: str) -> None:
@@ -398,7 +382,7 @@ def _final_pair_state(disk: Path, vars_file: Path) -> str:
 
 
 def build_vms(cfg: AppConfig) -> int:
-    rows = _selected_rows(cfg)
+    rows = active_build_rows(cfg)
     if not rows:
         source = cfg.build_selection_file
         print(f"WARN: no VMs selected from {source}")
@@ -490,8 +474,8 @@ def build_vms(cfg: AppConfig) -> int:
                 building_vars.unlink(missing_ok=True)
 
             print(f"[{vm}] copying finalized golden -> temporary VM")
-            _copy_qcow2(cfg.golden_finalized_image, building_disk)
-            _copy_plain(cfg.golden_finalized_vars, building_vars)
+            copy_qcow2(cfg.golden_finalized_image, building_disk)
+            copy_plain(cfg.golden_finalized_vars, building_vars)
             _append_log(vm_log, f"VM={vm}\nmode={cfg.mode}\ncourse={course}\nstudent={student}\ndisk={building_disk}\n")
 
             with qemu_log.open("wb") as qlog:
