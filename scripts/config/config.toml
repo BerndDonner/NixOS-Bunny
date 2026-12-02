@@ -55,7 +55,7 @@ file = "golden-26.09.qcow2"
 # Tree overlaid onto /home/student during build-golden. All entries, including
 # dotfiles, are copied recursively; Git management metadata (.git, .gitignore,
 # .gitattributes, .gitmodules) is deliberately excluded.
-student_home_content = "~/GitHub/NixOS-Bunny/repos/bunny-files-to-copy"
+student_home_content = "repos/golden-files-to-copy"
 
 # Page Chromium opens in the finalized golden image. Installed as managed policy
 # only on the .finalizing copy, never on the protected manual golden itself.

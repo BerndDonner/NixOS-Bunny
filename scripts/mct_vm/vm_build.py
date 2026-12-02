@@ -1,13 +1,12 @@
 from __future__ import annotations
 
-import csv
-import secrets
+import getpass
 import shlex
-import shutil
 import stat
 import subprocess
 import sys
 import tempfile
+import warnings
 from datetime import datetime
 from pathlib import Path
 
@@ -105,22 +104,23 @@ def _copy_binary_via_ssh(*, source: Path, remote_path: str, key: Path, log_path:
         raise subprocess.CalledProcessError(proc.returncode, cmd, output=output)
 
 
-def _classroom_provision_script() -> str:
+def _provision_repo_script() -> str:
     return r'''set -euo pipefail
 
-course=$1
-student=$2
-full_name=$3
-email=$4
-bundle_path=$5
-forgejo_url=$6
-
-repo="MCT_${course}"
+mode=$1
+repo=$2
+branch=$3
+course=$4
+student=$5
+full_name=$6
+email=$7
+bundle_path=$8
+forgejo_url=$9
 repo_dir="$HOME/$repo"
 
 fail() { echo "ERROR: $*" >&2; exit 1; }
 expect_config() {
-    key=$1; expected=$2
+    local key=$1 expected=$2 actual
     actual=$(git config --global --get "$key" 2>/dev/null || true)
     [[ "$actual" == "$expected" ]] || fail "$key: expected '$expected', got '${actual:-<unset>}'"
 }
@@ -129,223 +129,116 @@ expect_config user.name "$full_name"
 expect_config user.email "$email"
 expect_config mct.student "$student"
 expect_config mct.course "$course"
+[[ "$mode" == classroom || "$mode" == lockdown ]] || fail "unknown mode: $mode"
+[[ "$repo" != . && "$repo" != .. && "$repo" != */* && -n "$repo" ]] || fail "invalid repository name"
+[[ -f "$bundle_path" ]] || fail "Git bundle is missing: $bundle_path"
+[[ ! -e "$repo_dir" && ! -L "$repo_dir" ]] || fail "$repo_dir already exists; use a clean golden image"
 
-if [[ -e "$repo_dir" && ! -d "$repo_dir/.git" ]]; then
-    fail "$repo_dir exists but is not a Git repository"
-fi
-
-if [[ ! -d "$repo_dir/.git" ]]; then
-    [[ -f "$bundle_path" ]] || fail "classroom Git bundle is missing: $bundle_path"
-    echo "Cloning reviewed local classroom bundle: $bundle_path"
-    git clone "$bundle_path" "$repo_dir" || fail "could not clone $bundle_path"
-fi
-
+# Import local branches as local branches, not as disposable tracking refs.
+# The bundle is the reviewed starting state; no server is contacted here.
+git init --initial-branch="$branch" "$repo_dir"
 cd "$repo_dir"
-if git remote get-url origin >/dev/null 2>&1; then
-    git remote set-url origin "$forgejo_url"
-else
-    git remote add origin "$forgejo_url"
-fi
-
-if grep -Eq '\.continue/config\.yaml|arduino-cli\.yaml' _config/setup.sh; then
-    fail "course repository contains an obsolete _config/setup.sh; publish the fixed MCT template first"
-fi
-[[ ! -e arduino-cli.yaml ]] || fail "obsolete arduino-cli.yaml is still present in the course repository"
-
-if [[ "$student" == "donner" ]]; then
-    git switch master
-    git config --local branch.master.remote origin
-    git config --local branch.master.merge refs/heads/master
-else
-    if git show-ref --verify --quiet "refs/heads/$student"; then
-        git switch "$student"
-    else
-        git switch -c "$student" master
+git fetch --no-tags --update-head-ok "$bundle_path" 'refs/heads/*:refs/heads/*' 'refs/tags/*:refs/tags/*'
+if [[ "$mode" == classroom && "$student" != donner ]]; then
+    if ! git show-ref --verify --quiet "refs/heads/$branch"; then
+        # A teacher checkout may have the student's work only as a tracking ref.
+        if [[ -n "$(git bundle list-heads "$bundle_path" "refs/remotes/origin/$branch")" ]]; then
+            git fetch --no-tags --update-head-ok "$bundle_path" "refs/remotes/origin/$branch:refs/heads/$branch"
+        else
+            git branch "$branch" master
+        fi
     fi
-    git config --local "branch.$student.remote" origin
-    git config --local "branch.$student.merge" "refs/heads/$student"
+fi
+git show-ref --verify --quiet "refs/heads/$branch" || fail "missing branch: $branch"
+git switch --discard-changes "$branch"
+git reset --hard "$branch"
+git remote add origin "$forgejo_url"
+
+set_upstream() {
+    git config --local "branch.$1.remote" origin
+    git config --local "branch.$1.merge" "refs/heads/$1"
+}
+if [[ "$mode" == lockdown ]]; then
+    while IFS= read -r local_branch; do
+        set_upstream "$local_branch"
+    done < <(git for-each-ref --format='%(refname:strip=2)' refs/heads)
+else
+    set_upstream "$branch"
 fi
 
-bash _config/setup.sh
+if [[ "$mode" == classroom ]]; then
+    [[ -f _config/setup.sh ]] || fail "classroom setup script is missing"
+    if grep -Eq '\.continue/config\.yaml|arduino-cli\.yaml' _config/setup.sh; then
+        fail "course repository contains an obsolete _config/setup.sh; publish the fixed MCT template first"
+    fi
+    [[ ! -e arduino-cli.yaml ]] || fail "obsolete arduino-cli.yaml is still present in the course repository"
+fi
+if [[ -f _config/setup.sh ]]; then
+    bash _config/setup.sh
+fi
 
-cat > "$HOME/MCT.code-workspace" <<EOF
-{
-  "folders": [
-    { "path": "$repo" }
-  ]
-}
-EOF
+jq -n --arg repo "$repo" '{folders: [{path: $repo}]}' > "$HOME/MCT.code-workspace"
+[[ "$(git branch --show-current)" == "$branch" ]] || fail "wrong Git branch"
+[[ "$(git remote)" == origin ]] || fail "finished repository must contain only origin"
+[[ "$(git remote get-url origin)" == "$forgejo_url" ]] || fail "wrong origin URL"
+[[ "$(git config --local --get "branch.$branch.remote")" == origin ]] || fail "wrong branch remote"
+[[ "$(git config --local --get "branch.$branch.merge")" == "refs/heads/$branch" ]] || fail "wrong branch merge metadata"
+if [[ -n "$(git status --porcelain --untracked-files=no)" ]]; then
+    git status --short
+    fail "versioned repository files changed during provisioning"
+fi
+rm -f -- "$bundle_path"
+echo "Repository installed: $repo_dir ($branch) -> $forgejo_url"
 '''
 
 
-def _classroom_validate_script() -> str:
+def _validate_guest_script() -> str:
     return r'''set -euo pipefail
 
-vm=$1
-course=$2
-student=$3
-full_name=$4
-email=$5
-forgejo_url=$6
-repo="MCT_${course}"
+mode=$1
+vm=$2
+repo=$3
+branch=$4
+student=$5
 repo_dir="$HOME/$repo"
 fail() { echo "ERROR: $*" >&2; exit 1; }
 
-[[ "$(hostname)" == "$vm" ]] || fail "hostname is $(hostname), expected $vm"
-[[ "$(git config --global --get user.name 2>/dev/null || true)" == "$full_name" ]] || fail "wrong Git user.name"
-[[ "$(git config --global --get user.email 2>/dev/null || true)" == "$email" ]] || fail "wrong Git user.email"
-[[ "$(git config --global --get mct.student 2>/dev/null || true)" == "$student" ]] || fail "wrong mct.student"
-[[ "$(git config --global --get mct.course 2>/dev/null || true)" == "$course" ]] || fail "wrong mct.course"
-[[ -d "$HOME/reference" ]] || fail "offline documentation directory $HOME/reference is missing"
+[[ "$(hostname)" == "$vm" ]] || fail "wrong hostname"
+[[ -d "$HOME/reference" ]] || fail "offline documentation is missing"
 command -v code >/dev/null || fail "VS Code command 'code' is missing"
 command -v chromium >/dev/null || fail "Chromium command is missing"
-[[ -f "$HOME/.continue/config.yaml" ]] || fail "Continue configuration is missing; golden preparation/finalization was not completed"
-
-[[ -d "$repo_dir/.git" ]] || fail "$repo_dir is not a Git repository"
+[[ -f "$HOME/.continue/config.yaml" ]] || fail "Continue configuration is missing"
+[[ -d "$repo_dir/.git" ]] || fail "repository is missing"
 cd "$repo_dir"
-expected_branch=$student
-[[ "$student" == "donner" ]] && expected_branch=master
-[[ "$(git branch --show-current)" == "$expected_branch" ]] || fail "wrong Git branch"
-[[ "$(git remote)" == "origin" ]] || fail "finished repository must contain only the Forgejo origin remote"
-[[ "$(git remote get-url origin)" == "$forgejo_url" ]] || fail "wrong origin remote URL"
-[[ "$(git config --local --get core.hooksPath 2>/dev/null || true)" == "_config/hooks" ]] || fail "course hooks are not active"
-git config --local --get-all include.path | grep -Fxq '../_config/gitconfig' || fail "course gitconfig include is missing"
-[[ -f .vscode/settings.json ]] || fail ".vscode/settings.json is missing"
-[[ -f .vscode/launch.json ]] || fail ".vscode/launch.json is missing"
-[[ -f "$HOME/MCT.code-workspace" ]] || fail "MCT.code-workspace is missing"
+[[ "$(git branch --show-current)" == "$branch" ]] || fail "wrong Git branch"
 jq -e --arg repo "$repo" '.folders == [{"path": $repo}] and ((keys | sort) == ["folders"])' \
-    "$HOME/MCT.code-workspace" >/dev/null || fail "MCT.code-workspace does not contain exactly $repo"
+    "$HOME/MCT.code-workspace" >/dev/null || fail "wrong MCT.code-workspace"
 
-if [[ "$student" == "donner" ]]; then
-    [[ "$(git config --local --get branch.master.remote 2>/dev/null || true)" == "origin" ]] || fail "teacher master remote metadata is wrong"
-    [[ "$(git config --local --get branch.master.merge 2>/dev/null || true)" == "refs/heads/master" ]] || fail "teacher master merge metadata is wrong"
-else
-    [[ "$(git config --local --get "branch.$student.remote" 2>/dev/null || true)" == "origin" ]] || fail "student branch remote metadata is wrong"
-    [[ "$(git config --local --get "branch.$student.merge" 2>/dev/null || true)" == "refs/heads/$student" ]] || fail "student branch merge metadata is wrong"
-    grep -Fq '"files.readonlyInclude"' .vscode/settings.json || fail "VS Code read-only protection is missing"
-    grep -Fq "$student" .vscode/settings.json || fail "VS Code settings do not contain the student login"
+if [[ "$mode" == classroom ]]; then
+    [[ "$(git config --local --get core.hooksPath 2>/dev/null || true)" == "_config/hooks" ]] || fail "course hooks are not active"
+    git config --local --get-all include.path | grep -Fxq '../_config/gitconfig' || fail "course gitconfig include is missing"
+    [[ -f .vscode/settings.json && -f .vscode/launch.json ]] || fail "VS Code course settings are missing"
+    if [[ "$student" != donner ]]; then
+        grep -Fq '"files.readonlyInclude"' .vscode/settings.json || fail "VS Code read-only protection is missing"
+        grep -Fq "$student" .vscode/settings.json || fail "VS Code settings do not contain the student login"
+    fi
 fi
 
-if [[ -n "$(git status --porcelain --untracked-files=no)" ]]; then
-    git status --short
-    fail "versioned course repository files changed during provisioning"
-fi
-
-echo "Validation OK: $vm / $course / $expected_branch"
+echo "Validation OK: $vm / $repo / $branch"
 '''
 
 
-def _lockdown_repo_script() -> str:
-    return r'''set -euo pipefail
-
-repo_name=$1
-branch=$2
-full_name=$3
-email=$4
-course=$5
-student=$6
-forgejo_url=$7
-bundle=/tmp/mct-exam.bundle
-repo_dir="$HOME/$repo_name"
-fail() { echo "ERROR: $*" >&2; exit 1; }
-
-[[ "$(git config --global --get user.name 2>/dev/null || true)" == "$full_name" ]] || fail "wrong Git user.name"
-[[ "$(git config --global --get user.email 2>/dev/null || true)" == "$email" ]] || fail "wrong Git user.email"
-[[ "$(git config --global --get mct.student 2>/dev/null || true)" == "$student" ]] || fail "wrong mct.student"
-[[ "$(git config --global --get mct.course 2>/dev/null || true)" == "$course" ]] || fail "wrong mct.course"
-[[ -f "$bundle" ]] || fail "exam bundle is missing"
-rm -rf -- "$repo_dir"
-git clone -b "$branch" "$bundle" "$repo_dir"
-git -C "$repo_dir" remote remove origin 2>/dev/null || true
-git -C "$repo_dir" remote add origin "$forgejo_url"
-rm -f -- "$bundle"
-[[ -d "$repo_dir/.git" ]] || fail "exam repository clone failed"
-[[ "$(git -C "$repo_dir" branch --show-current)" == "$branch" ]] || fail "wrong exam repository branch"
-[[ "$(git -C "$repo_dir" remote)" == "origin" ]] || fail "exam repository must contain only origin"
-[[ "$(git -C "$repo_dir" remote get-url origin)" == "$forgejo_url" ]] || fail "wrong exam origin URL"
-echo "Exam repository installed: $repo_dir ($branch) -> $forgejo_url"
-'''
-
-
-def _lockdown_password_file(repo_name: str) -> Path:
-    return REPO_ROOT / ".mct-vm" / "lockdown-passwords" / f"{repo_name}.csv"
-
-
-_LOCKDOWN_PASSWORD_WORDS = (
-    "Adler", "Ahorn", "Ampel", "Anker", "Apfel", "Bach", "Ball", "Berg",
-    "Birke", "Blatt", "Blume", "Boot", "Brot", "Buch", "Bus", "Dach",
-    "Dorf", "Eiche", "Eule", "Fahne", "Feld", "Fisch", "Fluss", "Fuchs",
-    "Gabel", "Garten", "Glas", "Gras", "Hafen", "Haus", "Hecke", "Himmel",
-    "Hund", "Insel", "Jacke", "Karte", "Katze", "Kerze", "Kiesel", "Kiste",
-    "Kran", "Kreis", "Lampe", "Linde", "Loewe", "Mond", "Muehle", "Nebel",
-    "Nest", "Ofen", "Park", "Pferd", "Pilz", "Radio", "Regen", "Ring",
-    "Rose", "Schaf", "Schiff", "See", "Sonne", "Stern", "Stift", "Stein",
-    "Stuhl", "Tanne", "Tiger", "Tisch", "Tor", "Turm", "Vogel", "Wald",
-    "Weg", "Wiese", "Wind", "Wolke", "Wurm", "Zahn", "Zaun", "Zelt",
-    "Zug", "Birne", "Bruecke", "Eimer", "Feder", "Glocke", "Hase", "Hut",
-    "Kanne", "Leiter", "Maus", "Pinsel", "Rad", "Schale", "Schuh", "Seil",
-)
-
-
-def _new_lockdown_password() -> str:
-    # Deliberately easy to read and dictate at the end of an exam.  The
-    # password only protects the single sudo fallback command and therefore
-    # needs short-lived exam-level resistance, not long-term account security.
-    left = secrets.choice(_LOCKDOWN_PASSWORD_WORDS)
-    right = secrets.choice(_LOCKDOWN_PASSWORD_WORDS)
-    number = secrets.randbelow(100)
-    return f"{left}-{right}-{number:02d}"
-
-
-def _load_lockdown_passwords(repo_name: str) -> dict[str, tuple[str, str]]:
-    path = _lockdown_password_file(repo_name)
-    if not path.is_file():
-        return {}
-
-    result: dict[str, tuple[str, str]] = {}
-    with path.open(newline="", encoding="utf-8") as f:
-        reader = csv.DictReader(f)
-        if reader.fieldnames != ["vm", "forgejo", "password"]:
-            raise ValueError(f"Unexpected lockdown password file format: {path}")
-        for row in reader:
-            vm = (row.get("vm") or "").strip()
-            forgejo = (row.get("forgejo") or "").strip()
-            password = row.get("password") or ""
-            if not vm or not forgejo or not password:
-                raise ValueError(f"Incomplete lockdown password row in {path}")
-            result[vm] = (forgejo, password)
-    return result
-
-
-def _ensure_lockdown_password(
-    repo_name: str, *, vm: str, forgejo: str
-) -> tuple[str, Path]:
-    path = _lockdown_password_file(repo_name)
-    entries = _load_lockdown_passwords(repo_name)
-
-    if vm in entries:
-        stored_forgejo, password = entries[vm]
-        if stored_forgejo != forgejo:
-            raise ValueError(
-                f"Lockdown password file {path} maps {vm} to Forgejo login "
-                f"{stored_forgejo!r}, but rollout-lockdown.csv now says {forgejo!r}. "
-                "Delete or review the password file before rebuilding this exam."
-            )
-        return password, path
-
-    entries[vm] = (forgejo, _new_lockdown_password())
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    with tmp.open("w", newline="", encoding="utf-8") as f:
-        writer = csv.writer(f)
-        writer.writerow(["vm", "forgejo", "password"])
-        for stored_vm in sorted(entries):
-            stored_forgejo, password = entries[stored_vm]
-            writer.writerow([stored_vm, stored_forgejo, password])
-    tmp.chmod(0o600)
-    tmp.replace(path)
-    path.chmod(0o600)
-    return entries[vm][1], path
+def _prompt_lockdown_password() -> str:
+    # getpass must not fall back to echoed input on a non-interactive terminal.
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", getpass.GetPassWarning)
+        password = getpass.getpass("Shared exam fallback password: ")
+        confirmation = getpass.getpass("Repeat password (use the same one when resuming): ")
+    if not password or any(char in password for char in "\r\n\x00"):
+        raise ValueError("Password must not be empty or contain CR, LF or NUL")
+    if password != confirmation:
+        raise ValueError("Passwords do not match")
+    return password
 
 
 def _lockdown_finalize_script(password: str) -> str:
@@ -375,7 +268,7 @@ if command -v nft >/dev/null 2>&1; then
     nft list table inet mct_exam >/dev/null || fail "mct_exam nftables table is missing"
 fi
 
-# Set the per-VM fallback password only after the lockdown generation is active.
+# Set the shared fallback password only after the lockdown generation is active.
 # The password never enters Nix evaluation/the Nix store and is not logged.
 printf '%s:%s\n' student __PASSWORD__ | chpasswd
 
@@ -451,36 +344,25 @@ def _prepare_repo_bundle(
     return bundle, repo.name, branch
 
 
-def _prepare_classroom_bundles(
+def _prepare_bundles(
     cfg: AppConfig, rows: list[CsvRow], temp_dir: Path
 ) -> dict[str, tuple[Path, str, str]]:
     result: dict[str, tuple[Path, str, str]] = {}
-    repos_root = (REPO_ROOT / "repos").resolve()
+    by_source: dict[Path, tuple[Path, str, str]] = {}
     for course in sorted({row.raw["course"].strip() for row in rows}):
-        repo_name = f"MCT_{course}"
-        source = _format_source_path(cfg.course_source, repo=repo_name, course=course)
-        if source.parent != repos_root:
-            raise ValueError(
-                f"[classroom].source must resolve to a direct child of repos/: {source}"
+        if cfg.mode == "classroom":
+            repo_name = f"MCT_{course}"
+            source = _format_source_path(cfg.course_source, repo=repo_name, course=course)
+            if source.parent != (REPO_ROOT / "repos").resolve() or source.name != repo_name:
+                raise ValueError(f"[classroom].source must resolve to repos/{repo_name}: {source}")
+        else:
+            source = cfg.exam_source(course)
+        if source not in by_source:
+            by_source[source] = _prepare_repo_bundle(
+                source, temp_dir, label=cfg.mode, require_clean=cfg.mode == "lockdown"
             )
-        result[course] = _prepare_repo_bundle(
-            source,
-            temp_dir,
-            label="classroom",
-            require_clean=False,
-        )
+        result[course] = by_source[source]
     return result
-
-
-def _prepare_lockdown_bundles(
-    cfg: AppConfig, rows: list[CsvRow], temp_dir: Path
-) -> dict[str, tuple[Path, str, str]]:
-    return {
-        course: _prepare_repo_bundle(
-            cfg.exam_source(course), temp_dir, label="lockdown", require_clean=True
-        )
-        for course in sorted({row.raw["course"].strip() for row in rows})
-    }
 
 
 def _describe_row(cfg: AppConfig, row: CsvRow) -> None:
@@ -544,6 +426,24 @@ def build_vms(cfg: AppConfig) -> int:
         print("Dry run: finished VM outputs would be skipped; missing ones would be rebuilt from the finalized golden.")
         return 0
 
+    # Resolve existing output before prompting or preparing bundles. A resumed
+    # build needs the same shared password as the earlier successful VMs.
+    pending = []
+    for row in rows:
+        artifacts = image_artifacts(row.vm)
+        state = _final_pair_state(artifacts.qcow2(cfg.vm_artifacts_dir), artifacts.vars(cfg.vm_artifacts_dir))
+        if state == "partial":
+            raise RuntimeError(f"Inconsistent finished VM artifacts for {row.vm}; run reset-vms")
+        if state == "complete":
+            print(f"{row.vm}: finished output exists — SKIP")
+        else:
+            pending.append(row)
+    skipped_count = len(rows) - len(pending)
+    if not pending:
+        print(f"Build complete: 0 built, {skipped_count} already complete.")
+        return 0
+
+    fallback_password = _prompt_lockdown_password() if cfg.mode == "lockdown" else None
     timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     run_log_dir = cfg.logs_dir / f"build-vms-{cfg.mode}-{timestamp}"
     run_log_dir.mkdir(parents=True, exist_ok=True)
@@ -552,20 +452,12 @@ def build_vms(cfg: AppConfig) -> int:
     cfg.vm_artifacts_dir.mkdir(parents=True, exist_ok=True)
 
     with tempfile.TemporaryDirectory(prefix="mct-vm-bundles-") as temp_name:
-        classroom_bundles: dict[str, tuple[Path, str, str]] = {}
-        lockdown_bundles: dict[str, tuple[Path, str, str]] = {}
-        if cfg.mode == "classroom":
-            classroom_bundles = _prepare_classroom_bundles(cfg, rows, Path(temp_name))
-            for course, (_bundle, name, branch) in classroom_bundles.items():
-                print(f"Classroom repository bundle ready: {name} ({branch}, course {course})")
-        else:
-            lockdown_bundles = _prepare_lockdown_bundles(cfg, rows, Path(temp_name))
-            for course, (_bundle, name, branch) in lockdown_bundles.items():
-                print(f"Lockdown repository bundle ready: {name} ({branch}, course {course})")
+        bundles = _prepare_bundles(cfg, pending, Path(temp_name))
+        for course, (_bundle, name, branch) in bundles.items():
+            print(f"{cfg.mode.capitalize()} repository bundle ready: {name} ({branch}, course {course})")
 
         built_count = 0
-        skipped_count = 0
-        for index, row in enumerate(rows, start=1):
+        for index, row in enumerate(pending, start=1):
             vm = row.vm
             course = row.raw["course"].strip()
             student = row.raw["forgejo"].strip()
@@ -579,18 +471,7 @@ def build_vms(cfg: AppConfig) -> int:
             vm_log = run_log_dir / f"{vm}.log"
             qemu_log = run_log_dir / f"{vm}-qemu.log"
 
-            state = _final_pair_state(disk, vars_file)
-            if state == "complete":
-                print(f"\n=== [{index}/{len(rows)}] {vm}: finished output exists — SKIP ===")
-                skipped_count += 1
-                continue
-            if state == "partial":
-                raise RuntimeError(
-                    f"Inconsistent finished VM artifacts for {vm}:\n  {disk}\n  {vars_file}\n"
-                    "Run reset-vms to remove the inconsistent output explicitly."
-                )
-
-            print(f"\n=== [{index}/{len(rows)}] {vm}: {full_name} / {course} / {student} ===")
+            print(f"\n=== [{index}/{len(pending)}] {vm}: {full_name} / {course} / {student} ===")
             if building_disk.exists() or building_vars.exists():
                 # A .building pair is never a finished result. Ensure it is not
                 # still open by a diagnostic QEMU before discarding it.
@@ -661,75 +542,45 @@ def build_vms(cfg: AppConfig) -> int:
                 if actual_hostname != vm:
                     raise RuntimeError(f"hostname after reboot is {actual_hostname!r}, expected {vm!r}")
 
+                bundle, repo_name, repo_branch = bundles[course]
                 if cfg.mode == "classroom":
-                    repo = f"MCT_{course}"
-                    bundle, bundled_repo, _bundle_branch = classroom_bundles[course]
-                    if bundled_repo != repo:
-                        raise RuntimeError(
-                            f"Configured classroom source for {course} is {bundled_repo!r}, expected {repo!r}"
-                        )
-                    forgejo_url = _format_url(cfg.course_student_origin, repo=repo, course=course)
-                    print(f"[{vm}] installing reviewed local classroom repository {repo}...")
-                    _copy_binary_via_ssh(
-                        source=bundle,
-                        remote_path="/tmp/mct-classroom.bundle",
-                        key=cfg.preparation_host_key,
-                        log_path=vm_log,
-                    )
-                    _run_logged(
-                        remote_script_command(
-                            cfg.preparation_host_key,
-                            [course, student, full_name, email, "/tmp/mct-classroom.bundle", forgejo_url],
-                        ),
-                        log_path=vm_log,
-                        input_text=_classroom_provision_script(),
-                    )
-                    print(f"[{vm}] validating classroom image...")
-                    _run_logged(
-                        remote_script_command(
-                            cfg.preparation_host_key,
-                            [vm, course, student, full_name, email, forgejo_url],
-                        ),
-                        log_path=vm_log,
-                        input_text=_classroom_validate_script(),
-                    )
+                    repo_branch = "master" if student == "donner" else student
+                    forgejo_url = _format_url(cfg.course_student_origin, repo=repo_name, course=course)
+                else:
+                    forgejo_url = cfg.exam_origin(course, student)
+                print(f"[{vm}] installing {repo_name} ({repo_branch})...")
+                remote_bundle = "/tmp/mct-repo.bundle"
+                _copy_binary_via_ssh(
+                    source=bundle, remote_path=remote_bundle,
+                    key=cfg.preparation_host_key, log_path=vm_log,
+                )
+                _run_logged(
+                    remote_script_command(cfg.preparation_host_key, [
+                        cfg.mode, repo_name, repo_branch, course, student, full_name,
+                        email, remote_bundle, forgejo_url,
+                    ]),
+                    log_path=vm_log, input_text=_provision_repo_script(),
+                )
+                _run_logged(
+                    remote_script_command(cfg.preparation_host_key, [
+                        cfg.mode, vm, repo_name, repo_branch, student,
+                    ]),
+                    log_path=vm_log, input_text=_validate_guest_script(),
+                )
+                if cfg.mode == "classroom":
                     if cfg.optimize_image_size:
                         _run_logged(
                             [*ssh_base(cfg.preparation_host_key), "sudo fstrim -av"],
-                            log_path=vm_log,
-                            check=False,
+                            log_path=vm_log, check=False,
                         )
-                    print(f"[{vm}] clean shutdown...")
                     poweroff_guest(key=cfg.preparation_host_key, qemu=qemu)
-
                 else:
-                    bundle, repo_name, repo_branch = lockdown_bundles[course]
-                    print(f"[{vm}] installing local exam repository {repo_name} ({repo_branch})...")
-                    _copy_binary_via_ssh(
-                        source=bundle,
-                        remote_path="/tmp/mct-exam.bundle",
-                        key=cfg.preparation_host_key,
-                        log_path=vm_log,
-                    )
-                    exam_remote = cfg.exam_origin(course, student)
-                    _run_logged(
-                        remote_script_command(
-                            cfg.preparation_host_key,
-                            [repo_name, repo_branch, full_name, email, course, student, exam_remote],
-                        ),
-                        log_path=vm_log,
-                        input_text=_lockdown_repo_script(),
-                    )
-
                     # The lockdown switch must be the last SSH session. Once the
                     # firewall is active, new provisioning SSH connections are
                     # intentionally blocked. Cleanup, validation and poweroff all
                     # happen inside this already-established connection.
                     target = vm
-                    fallback_password, password_file = _ensure_lockdown_password(
-                        repo_name, vm=vm, forgejo=student
-                    )
-                    print(f"[{vm}] fallback sudo password stored in: {password_file}")
+                    assert fallback_password is not None
                     print(f"[{vm}] switching to final lockdown generation and removing older generations...")
                     quoted_args = " ".join(shlex.quote(arg) for arg in [target, target])
                     # Start one root shell while the normal classroom generation still

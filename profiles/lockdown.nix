@@ -19,7 +19,7 @@
 
   # In lockdown the student is deliberately not an administrator.  The only
   # privileged fallback action is opening the network for manual submission,
-  # and sudo must authenticate with the per-VM exam password.
+  # and sudo must authenticate with the shared exam password.
   users.users.student.extraGroups = lib.mkForce [ "dialout" ];
   security.sudo.wheelNeedsPassword = lib.mkForce true;
   security.sudo.extraRules = [
@@ -35,7 +35,7 @@
   ];
 
   # Make the fallback command impossible to miss when a terminal is opened.
-  # It is harmless without the per-VM password and is the only sudo command
+  # It is harmless without the shared exam password and is the only sudo command
   # available to the student in lockdown mode.
   programs.bash.interactiveShellInit = lib.mkAfter ''
     echo

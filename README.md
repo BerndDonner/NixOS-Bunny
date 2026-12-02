@@ -299,13 +299,19 @@ same-named remote branch as its upstream metadata. This does not contact Forgejo
 during image creation. If the remote student branch already exists, normal
 `git pull`/`git push` work immediately. If it does not exist yet, the first
 `git push` creates it.
-Student setup hooks/VS Code protection, validation and shutdown remain unchanged.
+The classroom setup script is required. Existing student branches are restored
+from the bundle before running it.
+
+Local Git and password regression tests: `python3 -m unittest discover -s tests`
+(run from the repository root with Git, Bash and jq installed).
 
 For lockdown, the source is selected per course from `[lockdown].source`
 (e.g. `repos/SA1_{course}`). Each source must be a clean local Git
 repository with a named current branch. All refs are bundled. The exam
 repository is copied into the VM and configured with its personal Forgejo
-HTTPS origin.
+HTTPS origin. Local branches and tags are restored; each exam branch is
+configured to push to the same-named branch on origin. The optional
+`_config/setup.sh` runs after checkout. Both modes update `~/MCT.code-workspace`.
 
 The first rebuild targets `sharkyXX-prepare` with hostname `sharkyXX`.
 After repository provisioning, the last SSH session switches to the
@@ -314,13 +320,13 @@ generations and boot entries, validates the final state and powers off.
 
 In the final lockdown generation `student` is **not** a member of `wheel`.
 The only privileged fallback operation granted through sudo is stopping the
-exam firewall, and it requires the per-VM fallback password generated during
+exam firewall, and it requires the shared fallback password entered during
 `build-vms`.
 
 ### Fallback submission: deliberately open the network
 
 Normal exam submission is Git over HTTPS. If that path is unavailable, the
-teacher can give the affected student the VM-specific fallback password. The
+teacher can give the affected student the shared fallback password. The
 student then runs exactly:
 
 ```bash
@@ -331,19 +337,11 @@ This intentionally flushes the lockdown nftables ruleset and opens the network.
 The command is printed prominently whenever the student opens a new interactive
 Bash terminal in a lockdown VM, so there is no separate fallback file to find.
 
-Passwords are generated separately for each VM and each configured exam repo in
-a deliberately easy-to-read form such as `Birke-Mond-47`: two simple words and
-two digits. They are **not** stored in Git, `config.toml`, the Nix store, or the
-per-VM build log. The teacher-side mapping is stored with mode `0600` at:
-
-```text
-.mct-vm/lockdown-passwords/<Prüfungsbezeichnung>.csv
-```
-
-Keep that file available until the exam and distribute a password only when the
-fallback is actually needed. Rebuilding the same VM for the same exam reuses its
-existing password; changing the exam repository name creates a separate password
-file.
+`build-vms` prompts once for the shared password and a confirmation before
+building any pending exam VMs. It is not stored in Git, configuration, the
+Nix store or build logs. When resuming a partial build, enter the same password
+again; otherwise already completed VMs will retain their old password.
+Keep the password private until fallback submission is necessary.
 
 Existing lockdown images built before this hardening must be rebuilt (`reset-vms`
 then `build-vms` in lockdown mode); changing the repository alone cannot remove
