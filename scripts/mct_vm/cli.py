@@ -6,6 +6,7 @@ from .config import CONFIG_PATH, AppConfig, load_config, print_run_controls
 from .golden import build_golden, finalize_golden
 from .images import build_rollout_images
 from .vm_build import build_vms
+from .learning_path import forgejo_origin
 from .nixgen import generate_hosts
 from .reset import (
     reset_finalized_golden,
@@ -65,6 +66,7 @@ def _config_check(cfg: AppConfig) -> int:
     print(f"  browser start page      : {cfg.browser_start_page}")
     print(f"  active host prefix      : {cfg.host_prefix}")
     print(f"  lockdown source         : {cfg.lockdown_source}")
+    print(f"  learning path            : {cfg.learning_path}")
     print(f"  rollout image source    : {cfg.rollout_prepared_images_dir}")
     print(f"  rollout staging dir     : {cfg.rollout_staging_dir or '(not configured)'}")
     print(f"  Windows VM directory    : {cfg.rollout_windows_vm_directory}")
@@ -98,6 +100,11 @@ def _config_check(cfg: AppConfig) -> int:
             repo = cfg.exam_source(course)
             if not (repo / ".git").exists():
                 print(f"WARN: configured lockdown repo is not currently available: {repo}")
+
+    try:
+        print(f"  learning path origin     : {forgejo_origin(cfg.learning_path, cfg.forgejo_host)}")
+    except (FileNotFoundError, ValueError) as exc:
+        print(f"WARN: {exc}")
 
     print_run_controls(cfg)
     return 0

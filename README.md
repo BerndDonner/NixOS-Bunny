@@ -381,6 +381,34 @@ The lockdown firewall permits DNS/NTP plus only the configured exam services:
 current IPv4/IPv6 addresses at startup and installs exact address/port rules; a
 failed resolution leaves that endpoint blocked rather than opening the network.
 
+### Shared learning path
+
+Both VM modes use `[shared].learning_path` (`repos/MCT-Lernpfad`). The local
+checkout must be clean and have a named current branch. Configure its Forgejo
+mirror as a Git remote with a credential-free HTTPS URL on `[forgejo].host`;
+exactly one distinct matching URL is required. The VM uses that URL as `origin`
+and tracks the selected branch. No teacher credentials are copied.
+
+`build-vms` transfers the Git bundle, builds the native viewer and retains its
+output and locked flake inputs as GC roots. It also checks that a new commit
+changing only Markdown resolves to the same viewer without downloads or builds.
+This happens before Sharky's final firewall switch. A failed check prevents
+the VM from being marked complete.
+
+In either VM:
+
+```bash
+cd ~/MCT-Lernpfad
+git pull
+nix run
+```
+
+The mirror must contain the selected branch and allow the student's read access.
+Content-only updates are supported; changes to `app/`, `flake.nix`, or
+`flake.lock` may require a new build, which is not supported during lockdown.
+The real graphical launch and pull under the active firewall must be checked
+on a test VM.
+
 ### Build rollout images
 
 ```bash

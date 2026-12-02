@@ -65,6 +65,7 @@ class AppConfig:
     preparation_host_key: Path
     image_disk_size_gib: int
     optimize_image_size: bool
+    learning_path: Path
     course_source: str
     course_student_origin: str
     forgejo_host: str
@@ -236,7 +237,7 @@ def load_config(path: Path = CONFIG_PATH) -> AppConfig:
     with path.open("rb") as f:
         data = tomllib.load(f)
 
-    allowed_sections = {"workflow", "paths", "golden_image", "provisioning", "images", "classroom", "forgejo", "lockdown", "rollout", "run"}
+    allowed_sections = {"workflow", "paths", "golden_image", "provisioning", "images", "shared", "classroom", "forgejo", "lockdown", "rollout", "run"}
     unknown_sections = sorted(set(data) - allowed_sections)
     if unknown_sections:
         raise ValueError(f"config.toml: unknown section(s): {', '.join(unknown_sections)}")
@@ -254,6 +255,7 @@ def load_config(path: Path = CONFIG_PATH) -> AppConfig:
         {"nixos_bunny_bootstrap_repo", "preparation_host_key"},
     )
     images = _table(data, "images", {"disk_size_gib", "optimize_image_size"})
+    shared = _table(data, "shared", {"learning_path"})
     classroom = _table(data, "classroom", {"host_prefix", "assignments", "source", "student_origin"})
     forgejo = _table(data, "forgejo", {"host", "exam_owner"})
     lockdown = _table(data, "lockdown", {"host_prefix", "assignments", "source"})
@@ -327,6 +329,7 @@ def load_config(path: Path = CONFIG_PATH) -> AppConfig:
         ),
         image_disk_size_gib=_positive_int(images, "disk_size_gib", "images"),
         optimize_image_size=_bool(images, "optimize_image_size", "images", True),
+        learning_path=_path(_required_str(shared, "learning_path", "shared")),
         course_source=_required_str(classroom, "source", "classroom"),
         course_student_origin=_required_str(classroom, "student_origin", "classroom"),
         forgejo_host=_required_str(forgejo, "host", "forgejo"),

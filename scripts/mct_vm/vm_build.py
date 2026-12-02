@@ -14,6 +14,7 @@ from .artifacts import image_artifacts
 from .config import AppConfig, CONFIG_PATH, REPO_ROOT
 from .csv_model import CsvRow, require_fields
 from .private_devices import active_build_rows
+from . import learning_path
 from .runtime import (
     check_ssh_port_free,
     poweroff_guest,
@@ -419,6 +420,7 @@ def build_vms(cfg: AppConfig) -> int:
 
     print(f"Build VMs from finalized golden ({cfg.mode})")
     print(f"  source: {cfg.golden_finalized_image}")
+    print(f"  learning path: {cfg.learning_path}")
     for row in rows:
         _describe_row(cfg, row)
 
@@ -443,6 +445,7 @@ def build_vms(cfg: AppConfig) -> int:
         print(f"Build complete: 0 built, {skipped_count} already complete.")
         return 0
 
+    learning_origin = learning_path.forgejo_origin(cfg.learning_path, cfg.forgejo_host)
     fallback_password = _prompt_lockdown_password() if cfg.mode == "lockdown" else None
     timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     run_log_dir = cfg.logs_dir / f"build-vms-{cfg.mode}-{timestamp}"
@@ -453,6 +456,12 @@ def build_vms(cfg: AppConfig) -> int:
 
     with tempfile.TemporaryDirectory(prefix="mct-vm-bundles-") as temp_name:
         bundles = _prepare_bundles(cfg, pending, Path(temp_name))
+        learning_dir = Path(temp_name) / "learning-path"
+        learning_dir.mkdir()
+        learning_bundle, _, learning_branch = _prepare_repo_bundle(
+            cfg.learning_path, learning_dir, label="learning path", require_clean=True,
+        )
+        print(f"Learning path bundle ready: {learning_branch} -> {learning_origin}")
         for course, (_bundle, name, branch) in bundles.items():
             print(f"{cfg.mode.capitalize()} repository bundle ready: {name} ({branch}, course {course})")
 
@@ -566,6 +575,18 @@ def build_vms(cfg: AppConfig) -> int:
                         cfg.mode, vm, repo_name, repo_branch, student,
                     ]),
                     log_path=vm_log, input_text=_validate_guest_script(),
+                )
+                print(f"[{vm}] preparing shared learning path and native viewer...")
+                remote_learning_bundle = "/tmp/mct-learning-path.bundle"
+                _copy_binary_via_ssh(
+                    source=learning_bundle, remote_path=remote_learning_bundle,
+                    key=cfg.preparation_host_key, log_path=vm_log,
+                )
+                _run_logged(
+                    remote_script_command(cfg.preparation_host_key, [
+                        remote_learning_bundle, learning_branch, learning_origin, cfg.nix_system,
+                    ]),
+                    log_path=vm_log, input_text=learning_path.provision_script(),
                 )
                 if cfg.mode == "classroom":
                     if cfg.optimize_image_size:
