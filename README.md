@@ -11,7 +11,7 @@ pre-commit policy and VS Code course protection.
 
 ## Git identity model
 
-`scripts/config/rollout.csv` contains the human identity, technical Forgejo login and course:
+`scripts/config/rollout-classroom.csv` contains the human identity, technical Forgejo login and course:
 
 ```text
 full_name -> Git user.name
@@ -41,7 +41,7 @@ The generic golden host `bunny` deliberately uses `mct.course = UNCONFIGURED`.
 The golden/teacher configuration `bunny` uses `mct.student = donner`.
 
 `hosts/bunnyXX.nix` is generated data.  Before building the golden image,
-regenerate it from the current `scripts/config/rollout.csv` with `generate-hosts`.  The generator removes stale
+regenerate it from the current `scripts/config/rollout-classroom.csv` with `generate-hosts`.  The generator removes stale
 `bunnyXX.nix` files automatically, and `flake.nix` discovers the remaining host
 files dynamically.  There is therefore only one active-VM list to maintain: the
 CSV.
@@ -181,7 +181,7 @@ the normal commands above. `reset-golden` is the only reset that creates a
 backup first, because the manual golden contains work that is not reproducible.
 
 `[workflow].mode` selects one output family. Classroom uses
-`scripts/config/rollout.csv` and `bunnyXX.*`; lockdown uses
+`scripts/config/rollout-classroom.csv` and `bunnyXX.*`; lockdown uses
 `scripts/config/rollout-lockdown.csv` and `bunnyXX-lockdown.*`. `[workflow].arch`
 selects `amd64` or `arm64` for both modes. Set it to `amd64` for the Windows
 school PCs. Classroom ARM64 `build-vms` builds only students listed as
@@ -193,7 +193,7 @@ to generate `hosts/bunnyXX.nix`.
 `private-devices.csv` has exactly the columns `vm,profile`. Supported profiles
 are `windows-amd64`, `linux-amd64` and `macos-arm64`. Missing VMs simply have no
 private device. Names, courses and Forgejo identities remain authoritative in
-`rollout.csv`.
+`rollout-classroom.csv`.
 
 Temporary run controls remain under `[run]`. `vms_include` / `vms_exclude`
 select rows for `build-vms`, `build-rollout-images` and their selected reset
@@ -228,7 +228,7 @@ protected source.
 ### Host identity generation
 
 `hosts/bunnyXX.nix` is generated **only** from the classroom identity mapping
-`scripts/config/rollout.csv`:
+`scripts/config/rollout-classroom.csv`:
 
 ```bash
 ./scripts/mct-vm.py generate-hosts
@@ -407,7 +407,7 @@ and a row in `scripts/config/rollout-lockdown.csv` contains Forgejo login
 https://forgejo.meisterk.de/donner/MCT-Schulaufgabe1_mayr.git
 ```
 
-`rollout-lockdown.csv` has the **same columns** as `rollout.csv`, but is a
+`rollout-lockdown.csv` has the **same columns** as `rollout-classroom.csv`, but is a
 separate mapping because exam seating can use different `pcname` values.  The
 exam script reads only active rows from the lockdown CSV; a teacher row whose
 Forgejo login equals the repository owner (`donner`) is skipped.
@@ -554,4 +554,4 @@ sudo systemctl restart mct-bootstrap-nixos-bunny.service
 - `scripts/mct_vm/stage.py` — verified self-contained rollout-SSD staging
 - `scripts/mct-vm.py` — single entry point for image preparation and rollout
 - `scripts/flake.nix` — separate development shell for the management tools
-- `scripts/config/rollout.csv` — authoritative classroom assignment/inventory input
+- `scripts/config/rollout-classroom.csv` — authoritative classroom assignment/inventory input

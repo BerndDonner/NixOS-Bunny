@@ -28,7 +28,7 @@ def validate_private_devices(cfg: AppConfig) -> list[PrivateDevice]:
     """Read and validate scripts/config/private-devices.csv.
 
     The file deliberately contains only two columns: vm,profile.
-    Student identity/course data remains authoritative in rollout.csv.
+    Student identity/course data remains authoritative in rollout-classroom.csv.
     Multiple different profiles may refer to the same VM, but duplicate
     vm/profile pairs are rejected.
     """

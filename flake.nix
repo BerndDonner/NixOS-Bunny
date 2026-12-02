@@ -29,7 +29,7 @@
         else if targetArch == "arm64" then armSystem
         else throw "Unsupported [workflow].arch in scripts/config/config.toml: ${targetArch}";
 
-      # The host files are generated from scripts/config/rollout.csv. Discover exactly the
+      # The host files are generated from scripts/config/rollout-classroom.csv. Discover exactly the
       # active bunnyXX definitions instead of maintaining a second VM list here.
       # bunny.nix remains the generic/golden configuration.
       activeHostFiles =

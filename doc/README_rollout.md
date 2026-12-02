@@ -55,7 +55,7 @@ windows_vm_directory = 'C:\Virtual_Machines'
 `stage-rollout` always stages **all active school VMs**; `[run].vms_include` /
 `vms_exclude` are intentionally ignored. The root `images/` set is always the
 amd64 Windows school rollout. In classroom mode, `private-devices.csv` is also
-resolved against `rollout.csv` and a self-contained `private/` tree is staged
+resolved against `rollout-classroom.csv` and a self-contained `private/` tree is staged
 with the required amd64/arm64 artifacts.
 
 ```text

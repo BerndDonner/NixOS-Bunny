@@ -6,7 +6,7 @@ Current lifecycle is config-driven through `scripts/config/config.toml` and
 Normal classroom build:
 
 1. Review `scripts/config/config.toml`, especially `[workflow]`, `[golden_image]` and `[run]`.
-2. Review/update `scripts/config/rollout.csv` and run `./scripts/mct-vm.py generate-hosts` if identities changed.
+2. Review/update `scripts/config/rollout-classroom.csv` and run `./scripts/mct-vm.py generate-hosts` if identities changed.
 3. Run `./scripts/mct-vm.py build-golden`.
 4. Work through `doc/golden-manual-checklist.md` in the visible VM and shut it down cleanly.
 5. Run `./scripts/mct-vm.py finalize-golden`.

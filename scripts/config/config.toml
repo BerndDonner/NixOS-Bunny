@@ -25,7 +25,7 @@
 
 [workflow]
 # Exactly one image family is active at a time.
-# "classroom" uses scripts/config/rollout.csv and bunnyXX.* images.
+# "classroom" uses scripts/config/rollout-classroom.csv and bunnyXX.* images.
 # "lockdown"  uses scripts/config/rollout-lockdown.csv and bunnyXX-lockdown.* images.
 mode = "classroom"
 

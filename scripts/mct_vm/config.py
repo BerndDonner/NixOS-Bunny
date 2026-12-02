@@ -82,13 +82,13 @@ class AppConfig:
     @property
     def assignments_file(self) -> Path:
         if self.mode == "classroom":
-            return CONFIG_DIR / "rollout.csv"
+            return self.host_assignments_file
         return CONFIG_DIR / "rollout-lockdown.csv"
 
     @property
     def host_assignments_file(self) -> Path:
         """Authoritative identity mapping used to generate hosts/bunnyXX.nix."""
-        return CONFIG_DIR / "rollout.csv"
+        return CONFIG_DIR / "rollout-classroom.csv"
 
     @property
     def private_devices_file(self) -> Path:
