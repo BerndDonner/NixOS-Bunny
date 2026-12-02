@@ -16,7 +16,7 @@ def _compile_pattern(pattern: str) -> str:
 
 def row_match_values(row: CsvRow) -> tuple[str, ...]:
     """Values a selector may match for one rollout CSV row."""
-    values = [row.raw.get(field, "").strip() for field in CANONICAL_FIELDS]
+    values = [row.vm, *(row.raw.get(field, "").strip() for field in CANONICAL_FIELDS)]
     full_name = row.raw.get("full_name", "").strip()
     if full_name:
         values.extend(full_name.split())

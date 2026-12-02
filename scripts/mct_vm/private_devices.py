@@ -4,7 +4,7 @@ import csv
 from dataclasses import dataclass
 
 from .config import AppConfig
-from .csv_model import CsvRow, VM_RE, read_rollout_csv
+from .csv_model import CsvRow, ID_RE, read_rollout_csv
 from .selection import select_rows
 
 
@@ -27,8 +27,8 @@ class PrivateDevice:
 def validate_private_devices(cfg: AppConfig) -> list[PrivateDevice]:
     """Read and validate scripts/config/private-devices.csv.
 
-    The file deliberately contains only two columns: vm,profile.
-    Student identity/course data remains authoritative in rollout-classroom.csv.
+    The file deliberately contains only two columns: id,profile.
+    Student identity/course data remains authoritative in the classroom assignments CSV.
     Multiple different profiles may refer to the same VM, but duplicate
     vm/profile pairs are rejected.
     """
@@ -47,16 +47,16 @@ def validate_private_devices(cfg: AppConfig) -> list[PrivateDevice]:
         if row and any(cell.strip() for cell in row)
     ]
     if not nonempty:
-        raise ValueError(f"{path}: expected header 'vm,profile'")
+        raise ValueError(f"{path}: expected header 'id,profile'")
 
     header_line, header = nonempty[0]
     normalized_header = [cell.strip().lower() for cell in header]
-    if normalized_header != ["vm", "profile"]:
+    if normalized_header != ["id", "profile"]:
         raise ValueError(
-            f"{path}: line {header_line}: expected exact header 'vm,profile'"
+            f"{path}: line {header_line}: expected exact header 'id,profile'"
         )
 
-    classroom_rows = read_rollout_csv(cfg.host_assignments_file).active_rows()
+    classroom_rows = read_rollout_csv(cfg.classroom_assignments, host_prefix=cfg.classroom_prefix).active_rows()
     known_vms = {row.vm for row in classroom_rows}
 
     result: list[PrivateDevice] = []
@@ -65,18 +65,19 @@ def validate_private_devices(cfg: AppConfig) -> list[PrivateDevice]:
     for line_no, row in nonempty[1:]:
         if len(row) != 2:
             raise ValueError(
-                f"{path}: line {line_no}: expected exactly 2 columns (vm,profile)"
+                f"{path}: line {line_no}: expected exactly 2 columns (id,profile)"
             )
 
-        vm, profile = (cell.strip() for cell in row)
-        if not VM_RE.fullmatch(vm):
+        identity, profile = (cell.strip() for cell in row)
+        if not ID_RE.fullmatch(identity):
             raise ValueError(
-                f"{path}: line {line_no}: invalid VM {vm!r}; expected bunnyNN"
+                f"{path}: line {line_no}: invalid id {identity!r}; expected two digits"
             )
+        vm = cfg.classroom_prefix + identity
         if vm not in known_vms:
             raise ValueError(
                 f"{path}: line {line_no}: {vm} is not an active VM in "
-                f"{cfg.host_assignments_file}"
+                f"{cfg.classroom_assignments}"
             )
 
         spec = PROFILE_SPECS.get(profile)
@@ -125,11 +126,11 @@ def active_build_rows(cfg: AppConfig) -> list[CsvRow]:
         }
         rows = [
             row
-            for row in read_rollout_csv(cfg.host_assignments_file).active_rows()
+            for row in read_rollout_csv(cfg.classroom_assignments, host_prefix=cfg.classroom_prefix).active_rows()
             if row.vm in wanted_vms
         ]
     else:
-        rows = read_rollout_csv(source).active_rows()
+        rows = read_rollout_csv(source, host_prefix=cfg.host_prefix).active_rows()
 
     return select_rows(
         rows,

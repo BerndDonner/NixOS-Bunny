@@ -29,28 +29,25 @@
         else if targetArch == "arm64" then armSystem
         else throw "Unsupported [workflow].arch in scripts/config/config.toml: ${targetArch}";
 
-      # The host files are generated from scripts/config/rollout-classroom.csv. Discover exactly the
-      # active bunnyXX definitions instead of maintaining a second VM list here.
-      # bunny.nix remains the generic/golden configuration.
-      activeHostFiles =
-        lib.filter
-          (name: (builtins.match "bunny[0-9][0-9]\\.nix" name) != null)
-          (builtins.attrNames (builtins.readDir ./hosts));
+      hostFiles = mode:
+        let
+          dir = ./hosts/generated + ("/" + mode);
+          prefix = toolConfig.${mode}.host_prefix;
+          names = if builtins.pathExists dir then builtins.attrNames (builtins.readDir dir) else [];
+        in map (name: {
+          host = lib.removeSuffix ".nix" name;
+          file = dir + ("/" + name);
+        }) (lib.filter
+          (name: lib.hasPrefix prefix name && builtins.match "[a-z][a-z0-9-]*[0-9][0-9]\\.nix" name != null
+            && builtins.stringLength (lib.removeSuffix ".nix" name) == builtins.stringLength prefix + 2)
+          names);
 
-      ids =
-        [ "bunny" ]
-        ++ (map (name: lib.removeSuffix ".nix" name) activeHostFiles);
-
-      hostFileFor = host:
-        let p = ./hosts + ("/" + host + ".nix");
-        in if builtins.pathExists p then p else ./hosts/default.nix;
-
-      mkHost = { host, baseHost ? host, lockdown ? false }:
-        let h = import (hostFileFor baseHost);
+      mkHost = { host, hostFile, lockdown ? false }:
+        let h = import hostFile;
         in nixpkgs.lib.nixosSystem {
           system = targetSystem;
           specialArgs = {
-            inherit baseHost lockdown forgejoHost nixosBunnyBootstrapRepo;
+            inherit lockdown forgejoHost nixosBunnyBootstrapRepo;
           } // lib.optionalAttrs (targetSystem == armSystem) {
             # Disko builds the ARM image from the current x86_64 build host and
             # uses binfmt for target-side aarch64 install steps.
@@ -87,24 +84,24 @@
           ];
         };
 
-      normalConfs =
-        builtins.listToAttrs (map (host: {
+      classroomConfs = builtins.listToAttrs (map ({ host, file }: {
+        name = host;
+        value = mkHost { inherit host; hostFile = file; };
+      }) (hostFiles "classroom"));
+
+      lockdownConfs = builtins.listToAttrs (lib.concatMap ({ host, file }: [
+        {
           name = host;
-          value = mkHost { inherit host; };
-        }) ids);
+          value = mkHost { inherit host; hostFile = file; lockdown = true; };
+        }
+        {
+          name = host + "-prepare";
+          value = mkHost { inherit host; hostFile = file; };
+        }
+      ]) (hostFiles "lockdown"));
 
-      # Lockdown hosts use the same configured architecture as classroom hosts.
-      lockdownConfs =
-        builtins.listToAttrs (map (baseHost: {
-          name = "${baseHost}-lockdown";
-          value = mkHost {
-            host = "${baseHost}-lockdown";
-            inherit baseHost;
-            lockdown = true;
-          };
-        }) ids);
-
-      nixosConfs = normalConfs // lockdownConfs;
+      nixosConfs = { golden = mkHost { host = "golden"; hostFile = ./hosts/golden.nix; }; }
+        // classroomConfs // lockdownConfs;
 
       imageFor = host:
         if targetArch == "amd64" then
@@ -125,9 +122,8 @@
           // {
             # Golden image shortcut. QCOW2 is the canonical build artifact;
             # deployment formats such as VMDK are exported only after build-vms.
-            qcow2 = imageFor "bunny";
-            default = imageFor "bunny";
-            qcow2-lockdown = imageFor "bunny-lockdown";
+            qcow2 = imageFor "golden";
+            default = imageFor "golden";
           };
     in {
       nixosConfigurations = nixosConfs;

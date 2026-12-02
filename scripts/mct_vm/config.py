@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
@@ -68,7 +69,11 @@ class AppConfig:
     course_student_origin: str
     forgejo_host: str
     forgejo_exam_owner: str
-    lockdown_repo: Path | None
+    classroom_prefix: str
+    lockdown_prefix: str
+    classroom_assignments: Path
+    lockdown_assignments: Path
+    lockdown_source: str
     rollout_prepared_images_dir: Path
     rollout_staging_dir: Path | None
     rollout_windows_vm_directory: str
@@ -80,15 +85,29 @@ class AppConfig:
         return self.vm_images_root / self.arch
 
     @property
-    def assignments_file(self) -> Path:
-        if self.mode == "classroom":
-            return self.host_assignments_file
-        return CONFIG_DIR / "rollout-lockdown.csv"
+    def host_prefix(self) -> str:
+        return self.classroom_prefix if self.mode == "classroom" else self.lockdown_prefix
 
     @property
-    def host_assignments_file(self) -> Path:
-        """Authoritative identity mapping used to generate hosts/bunnyXX.nix."""
-        return CONFIG_DIR / "rollout-classroom.csv"
+    def assignments_file(self) -> Path:
+        return self.classroom_assignments if self.mode == "classroom" else self.lockdown_assignments
+
+    def exam_source(self, course: str) -> Path:
+        if not re.fullmatch(r"[A-Za-z0-9_-]+", course):
+            raise ValueError(f"Invalid course: {course!r}")
+        try:
+            path = _path(self.lockdown_source.format(course=course))
+        except (KeyError, IndexError, ValueError) as exc:
+            raise ValueError(f"Invalid [lockdown].source: {self.lockdown_source!r}") from exc
+        if path.parent != (REPO_ROOT / "repos").resolve():
+            raise ValueError(f"[lockdown].source must resolve to a direct child of repos/: {path}")
+        return path
+
+    def exam_repo_name(self, course: str, student: str) -> str:
+        return f"{self.exam_source(course).name}_{student}"
+
+    def exam_origin(self, course: str, student: str) -> str:
+        return f"https://{self.forgejo_host}/{self.forgejo_exam_owner}/{self.exam_repo_name(course, student)}.git"
 
     @property
     def private_devices_file(self) -> Path:
@@ -103,10 +122,6 @@ class AppConfig:
     @property
     def nix_system(self) -> str:
         return "x86_64-linux" if self.arch == "amd64" else "aarch64-linux"
-
-    @property
-    def vm_suffix(self) -> str:
-        return "" if self.mode == "classroom" else "-lockdown"
 
     @property
     def golden_building_image(self) -> Path:
@@ -143,7 +158,10 @@ class AppConfig:
 
     @property
     def generated_hosts_dir(self) -> Path:
-        return REPO_ROOT / "hosts"
+        return REPO_ROOT / "hosts" / "generated"
+
+    def host_file(self, vm: str) -> Path:
+        return self.generated_hosts_dir / self.mode / f"{vm}.nix"
 
     @property
     def provisioning_public_key(self) -> Path:
@@ -218,7 +236,7 @@ def load_config(path: Path = CONFIG_PATH) -> AppConfig:
     with path.open("rb") as f:
         data = tomllib.load(f)
 
-    allowed_sections = {"workflow", "paths", "golden_image", "provisioning", "images", "courses", "forgejo", "lockdown", "rollout", "run"}
+    allowed_sections = {"workflow", "paths", "golden_image", "provisioning", "images", "classroom", "forgejo", "lockdown", "rollout", "run"}
     unknown_sections = sorted(set(data) - allowed_sections)
     if unknown_sections:
         raise ValueError(f"config.toml: unknown section(s): {', '.join(unknown_sections)}")
@@ -236,9 +254,9 @@ def load_config(path: Path = CONFIG_PATH) -> AppConfig:
         {"nixos_bunny_bootstrap_repo", "preparation_host_key"},
     )
     images = _table(data, "images", {"disk_size_gib", "optimize_image_size"})
-    courses = _table(data, "courses", {"source", "student_origin"})
+    classroom = _table(data, "classroom", {"host_prefix", "assignments", "source", "student_origin"})
     forgejo = _table(data, "forgejo", {"host", "exam_owner"})
-    lockdown = _table(data, "lockdown", {"repo"})
+    lockdown = _table(data, "lockdown", {"host_prefix", "assignments", "source"})
     rollout = _table(
         data,
         "rollout",
@@ -282,7 +300,15 @@ def load_config(path: Path = CONFIG_PATH) -> AppConfig:
     student_home_content = _path(home_content_raw) if home_content_raw else None
 
     staging_raw = _optional_str(rollout, "staging_dir", "rollout")
-    lockdown_repo_raw = _optional_str(lockdown, "repo", "lockdown")
+    classroom_prefix = _required_str(classroom, "host_prefix", "classroom")
+    lockdown_prefix = _required_str(lockdown, "host_prefix", "lockdown")
+    for prefix in (classroom_prefix, lockdown_prefix):
+        if not re.fullmatch(r"[a-z][a-z0-9-]{0,60}", prefix):
+            raise ValueError(f"Invalid host prefix: {prefix!r}")
+    if classroom_prefix == lockdown_prefix:
+        raise ValueError("Classroom and lockdown host prefixes must differ")
+    classroom_assignments = _path(_required_str(classroom, "assignments", "classroom"), base=path.parent)
+    lockdown_assignments = _path(_required_str(lockdown, "assignments", "lockdown"), base=path.parent)
 
     result = AppConfig(
         mode=mode,
@@ -301,11 +327,15 @@ def load_config(path: Path = CONFIG_PATH) -> AppConfig:
         ),
         image_disk_size_gib=_positive_int(images, "disk_size_gib", "images"),
         optimize_image_size=_bool(images, "optimize_image_size", "images", True),
-        course_source=_required_str(courses, "source", "courses"),
-        course_student_origin=_required_str(courses, "student_origin", "courses"),
+        course_source=_required_str(classroom, "source", "classroom"),
+        course_student_origin=_required_str(classroom, "student_origin", "classroom"),
         forgejo_host=_required_str(forgejo, "host", "forgejo"),
         forgejo_exam_owner=_required_str(forgejo, "exam_owner", "forgejo"),
-        lockdown_repo=_path(lockdown_repo_raw) if lockdown_repo_raw else None,
+        classroom_prefix=classroom_prefix,
+        lockdown_prefix=lockdown_prefix,
+        classroom_assignments=classroom_assignments,
+        lockdown_assignments=lockdown_assignments,
+        lockdown_source=_required_str(lockdown, "source", "lockdown"),
         rollout_prepared_images_dir=_path(
             _required_str(rollout, "prepared_images_dir", "rollout")
         ),

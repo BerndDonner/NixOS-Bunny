@@ -80,7 +80,7 @@ def _artifact_dir(cfg: AppConfig, arch: str) -> Path:
 def _preflight_school_images(cfg: AppConfig) -> list[StagedImage]:
     # The actual classroom rollout always targets Windows/amd64 school PCs,
     # independent of which architecture happened to be built most recently.
-    doc = read_rollout_csv(cfg.assignments_file)
+    doc = read_rollout_csv(cfg.assignments_file, host_prefix=cfg.host_prefix)
     rows = doc.active_rows()
     if not rows:
         raise ValueError(f"No active VM rows found in {cfg.assignments_file}")
@@ -89,7 +89,7 @@ def _preflight_school_images(cfg: AppConfig) -> list[StagedImage]:
     staged: list[StagedImage] = []
     for row in rows:
         require_fields(row, ["vm"], command="stage-rollout")
-        artifacts = image_artifacts(row.vm, cfg.vm_suffix)
+        artifacts = image_artifacts(row.vm)
         image = artifacts.compressed(source_dir)
         sidecar = artifacts.checksum(source_dir)
         sha = verify_checksum_sidecar(image, sidecar)
@@ -120,7 +120,7 @@ def _preflight_private_images(cfg: AppConfig) -> list[PrivateStagedImage]:
         return []
 
     devices = validate_private_devices(cfg)
-    classroom = read_rollout_csv(cfg.host_assignments_file).active_rows()
+    classroom = read_rollout_csv(cfg.classroom_assignments, host_prefix=cfg.classroom_prefix).active_rows()
     rows_by_vm = {row.vm: row for row in classroom}
 
     result: list[PrivateStagedImage] = []
@@ -369,15 +369,10 @@ def stage_rollout(cfg: AppConfig) -> int:
     image_dir = destination / "images"
     image_dir.mkdir(parents=True, exist_ok=True)
 
-    # Root images are the generated Windows school deployment set. Remove stale
-    # Bunny artifacts so the SSD represents exactly the active school CSV.
-    for pattern in (
-        "bunny*.vmdk.zst",
-        "bunny*.vmdk.zst.sha256",
-        "bunny*.qcow2.zst",
-        "bunny*.qcow2.zst.sha256",
-    ):
-        for stale in image_dir.glob(pattern):
+    # The staging directory holds exactly one selected deployment set.
+    # Remove generated image files for any prior host prefix.
+    for stale in image_dir.iterdir():
+        if stale.is_file() and re.fullmatch(r"[a-z][a-z0-9-]*[0-9]{2}(?:-lockdown)?\.(?:vmdk|qcow2)\.zst(?:\.sha256)?", stale.name):
             stale.unlink()
 
     for index, item in enumerate(school_images, start=1):

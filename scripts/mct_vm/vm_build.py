@@ -12,8 +12,8 @@ from datetime import datetime
 from pathlib import Path
 
 from .artifacts import image_artifacts
-from .config import AppConfig, REPO_ROOT
-from .csv_model import CsvRow, read_rollout_csv, require_fields
+from .config import AppConfig, CONFIG_PATH, REPO_ROOT
+from .csv_model import CsvRow, require_fields
 from .private_devices import active_build_rows
 from .runtime import (
     check_ssh_port_free,
@@ -461,7 +461,7 @@ def _prepare_classroom_bundles(
         source = _format_source_path(cfg.course_source, repo=repo_name, course=course)
         if source.parent != repos_root:
             raise ValueError(
-                f"[courses].source must resolve to a direct child of repos/: {source}"
+                f"[classroom].source must resolve to a direct child of repos/: {source}"
             )
         result[course] = _prepare_repo_bundle(
             source,
@@ -472,22 +472,21 @@ def _prepare_classroom_bundles(
     return result
 
 
-def _prepare_lockdown_bundle(cfg: AppConfig, temp_dir: Path) -> tuple[Path, str, str]:
-    repo = cfg.lockdown_repo
-    if repo is None:
-        raise ValueError("[lockdown].repo is empty; configure the local exam repository first")
-    return _prepare_repo_bundle(
-        repo,
-        temp_dir,
-        label="lockdown",
-        require_clean=True,
-    )
+def _prepare_lockdown_bundles(
+    cfg: AppConfig, rows: list[CsvRow], temp_dir: Path
+) -> dict[str, tuple[Path, str, str]]:
+    return {
+        course: _prepare_repo_bundle(
+            cfg.exam_source(course), temp_dir, label="lockdown", require_clean=True
+        )
+        for course in sorted({row.raw["course"].strip() for row in rows})
+    }
 
 
 def _describe_row(cfg: AppConfig, row: CsvRow) -> None:
     course = row.raw["course"].strip()
     student = row.raw["forgejo"].strip()
-    artifacts = image_artifacts(row.vm, cfg.vm_suffix)
+    artifacts = image_artifacts(row.vm)
     print(f"{row.vm}:")
     print(f"  output    : {artifacts.qcow2(cfg.vm_artifacts_dir)}")
     print(f"  identity  : {row.raw['full_name']} <{row.raw['email']}> / {student}")
@@ -501,11 +500,10 @@ def _describe_row(cfg: AppConfig, row: CsvRow) -> None:
         print(f"  origin    : {forgejo_url} (configured only; no login/push)")
         print(f"  branch    : {'master' if student == 'donner' else student}")
     else:
-        exam = cfg.lockdown_repo.name if cfg.lockdown_repo else "<unconfigured>"
-        exam_remote = f"https://{cfg.forgejo_host}/{cfg.forgejo_exam_owner}/{exam}_{student}.git"
-        print(f"  repository: {cfg.lockdown_repo or '(not configured)'} (local Git repo)")
+        exam_remote = cfg.exam_origin(course, student)
+        print(f"  repository: {cfg.exam_source(course)} (local Git repo)")
         print(f"  origin    : {exam_remote} (configured only; no login/push)")
-        print(f"  final Nix : .#{row.vm}-lockdown")
+        print(f"  final Nix : .#{row.vm}")
 
 
 def _final_pair_state(disk: Path, vars_file: Path) -> str:
@@ -531,10 +529,10 @@ def build_vms(cfg: AppConfig) -> int:
 
     for row in rows:
         require_fields(row, ["vm", "course", "forgejo", "full_name", "email"], command="build-vms")
-        host_file = REPO_ROOT / "hosts" / f"{row.vm}.nix"
+        host_file = cfg.host_file(row.vm)
         if not host_file.is_file():
             raise FileNotFoundError(
-                f"Missing reviewed host file for {row.vm}: {host_file}. Run generate-hosts if the classroom mapping changed."
+                f"Missing reviewed host file for {row.vm}: {host_file}. Run generate-hosts if the assignments changed."
             )
 
     print(f"Build VMs from finalized golden ({cfg.mode})")
@@ -555,14 +553,15 @@ def build_vms(cfg: AppConfig) -> int:
 
     with tempfile.TemporaryDirectory(prefix="mct-vm-bundles-") as temp_name:
         classroom_bundles: dict[str, tuple[Path, str, str]] = {}
-        lockdown_bundle: tuple[Path, str, str] | None = None
+        lockdown_bundles: dict[str, tuple[Path, str, str]] = {}
         if cfg.mode == "classroom":
             classroom_bundles = _prepare_classroom_bundles(cfg, rows, Path(temp_name))
             for course, (_bundle, name, branch) in classroom_bundles.items():
                 print(f"Classroom repository bundle ready: {name} ({branch}, course {course})")
         else:
-            lockdown_bundle = _prepare_lockdown_bundle(cfg, Path(temp_name))
-            print(f"Lockdown repository bundle ready: {lockdown_bundle[1]} ({lockdown_bundle[2]})")
+            lockdown_bundles = _prepare_lockdown_bundles(cfg, rows, Path(temp_name))
+            for course, (_bundle, name, branch) in lockdown_bundles.items():
+                print(f"Lockdown repository bundle ready: {name} ({branch}, course {course})")
 
         built_count = 0
         skipped_count = 0
@@ -572,7 +571,7 @@ def build_vms(cfg: AppConfig) -> int:
             student = row.raw["forgejo"].strip()
             full_name = row.raw["full_name"].strip()
             email = row.raw["email"].strip()
-            artifacts = image_artifacts(vm, cfg.vm_suffix)
+            artifacts = image_artifacts(vm)
             disk = artifacts.qcow2(cfg.vm_artifacts_dir)
             vars_file = artifacts.vars(cfg.vm_artifacts_dir)
             building_disk = artifacts.building_qcow2(cfg.vm_artifacts_dir)
@@ -624,22 +623,29 @@ def build_vms(cfg: AppConfig) -> int:
                     [*ssh_base(cfg.preparation_host_key), "test -f /home/student/NixOS-Bunny/flake.nix && test -d /home/student/NixOS-Bunny/hosts"],
                     log_path=vm_log,
                 )
-                local_host_file = REPO_ROOT / "hosts" / f"{vm}.nix"
-                guest_host_file = f"/home/student/NixOS-Bunny/hosts/{vm}.nix"
-                print(f"[{vm}] syncing reviewed hosts/{vm}.nix into the guest...")
+                local_host_file = cfg.host_file(vm)
+                guest_root = "/home/student/NixOS-Bunny"
+                guest_host_dir = f"{guest_root}/hosts/generated/{cfg.mode}"
+                guest_host_file = f"{guest_host_dir}/{vm}.nix"
+                print(f"[{vm}] syncing current configuration and host identity...")
                 _run_logged(
-                    [*ssh_base(cfg.preparation_host_key), f"cat > {shlex.quote(guest_host_file)}"],
+                    [*ssh_base(cfg.preparation_host_key), f"mkdir -p {shlex.quote(guest_host_dir)} && cat > {shlex.quote(guest_host_file)}"],
                     log_path=vm_log,
                     input_text=local_host_file.read_text(encoding="utf-8"),
                     echo=False,
                 )
-
-                # Both modes first enter the normal host-specific generation.
-                # This activates the correct identity and gives us an unrestricted
-                # network for repository provisioning.
-                print(f"[{vm}] nixos-rebuild -> .#{vm}")
                 _run_logged(
-                    [*ssh_base(cfg.preparation_host_key), f"sudo nixos-rebuild switch --flake path:/home/student/NixOS-Bunny#{shlex.quote(vm)}"],
+                    [*ssh_base(cfg.preparation_host_key), f"cat > {guest_root}/scripts/config/config.toml"],
+                    log_path=vm_log,
+                    input_text=CONFIG_PATH.read_text(encoding="utf-8"),
+                    echo=False,
+                )
+
+                # The prepare configuration has the final hostname but no exam firewall.
+                target = vm if cfg.mode == "classroom" else f"{vm}-prepare"
+                print(f"[{vm}] nixos-rebuild -> .#{target}")
+                _run_logged(
+                    [*ssh_base(cfg.preparation_host_key), f"sudo nixos-rebuild switch --flake path:/home/student/NixOS-Bunny#{shlex.quote(target)}"],
                     log_path=vm_log,
                 )
                 print(f"[{vm}] rebooting into host-specific generation...")
@@ -697,8 +703,7 @@ def build_vms(cfg: AppConfig) -> int:
                     poweroff_guest(key=cfg.preparation_host_key, qemu=qemu)
 
                 else:
-                    assert lockdown_bundle is not None
-                    bundle, repo_name, repo_branch = lockdown_bundle
+                    bundle, repo_name, repo_branch = lockdown_bundles[course]
                     print(f"[{vm}] installing local exam repository {repo_name} ({repo_branch})...")
                     _copy_binary_via_ssh(
                         source=bundle,
@@ -706,10 +711,7 @@ def build_vms(cfg: AppConfig) -> int:
                         key=cfg.preparation_host_key,
                         log_path=vm_log,
                     )
-                    exam_remote = (
-                        f"https://{cfg.forgejo_host}/{cfg.forgejo_exam_owner}/"
-                        f"{repo_name}_{student}.git"
-                    )
+                    exam_remote = cfg.exam_origin(course, student)
                     _run_logged(
                         remote_script_command(
                             cfg.preparation_host_key,
@@ -723,7 +725,7 @@ def build_vms(cfg: AppConfig) -> int:
                     # firewall is active, new provisioning SSH connections are
                     # intentionally blocked. Cleanup, validation and poweroff all
                     # happen inside this already-established connection.
-                    target = f"{vm}-lockdown"
+                    target = vm
                     fallback_password, password_file = _ensure_lockdown_password(
                         repo_name, vm=vm, forgejo=student
                     )

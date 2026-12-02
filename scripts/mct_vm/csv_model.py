@@ -7,16 +7,16 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable
 
-VM_RE = re.compile(r"^bunny[0-9][0-9]$")
+ID_RE = re.compile(r"^[0-9]{2}$")
 
-CANONICAL_FIELDS = ["pcname", "vm", "course", "forgejo", "full_name", "email"]
+CANONICAL_FIELDS = ["pcname", "id", "course", "forgejo", "full_name", "email"]
 
 ALIASES = {
     "pc": "pcname",
     "pcname": "pcname",
     "host": "pcname",
     "computer": "pcname",
-    "vm": "vm",
+    "id": "id",
     "course": "course",
     "class": "course",
     "forgejo": "forgejo",
@@ -39,8 +39,12 @@ class CsvRow:
         return self.raw.get("vm", "").strip()
 
     @property
+    def id(self) -> str:
+        return self.raw.get("id", "").strip()
+
+    @property
     def is_vm_row(self) -> bool:
-        return bool(VM_RE.fullmatch(self.vm))
+        return bool(ID_RE.fullmatch(self.id))
 
     @property
     def is_active(self) -> bool:
@@ -126,7 +130,7 @@ def _looks_like_header(row: list[str]) -> bool:
     return first in {"pc", "pcname", "host", "computer"}
 
 
-def read_rollout_csv(path: str | Path) -> CsvDocument:
+def read_rollout_csv(path: str | Path, *, host_prefix: str) -> CsvDocument:
     csv_path = Path(path)
     if not csv_path.exists():
         raise FileNotFoundError(f"CSV not found: {csv_path}")
@@ -150,6 +154,8 @@ def read_rollout_csv(path: str | Path) -> CsvDocument:
 
             if header is None and _looks_like_header(header_candidate):
                 header = _canonical_header(header_candidate)
+                if len(header) != len(CANONICAL_FIELDS) or set(header) != set(CANONICAL_FIELDS):
+                    raise ValueError(f"{csv_path}: invalid header; expected {CANONICAL_FIELDS}")
                 continue
 
             if header is None:
@@ -173,6 +179,12 @@ def read_rollout_csv(path: str | Path) -> CsvDocument:
             for field in CANONICAL_FIELDS:
                 raw.setdefault(field, "")
 
+            identity = raw["id"]
+            if not ID_RE.fullmatch(identity):
+                if is_commented and not any(raw[field] for field in CANONICAL_FIELDS[1:]):
+                    continue
+                raise ValueError(f"{csv_path}: line {line_no}: expected two-digit id, got {identity!r}")
+            raw["vm"] = host_prefix + identity
             rows.append(CsvRow(line_no=line_no, raw=raw, is_commented=is_commented))
 
     return CsvDocument(path=csv_path, rows=rows)

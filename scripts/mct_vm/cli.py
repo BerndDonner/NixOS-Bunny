@@ -49,7 +49,7 @@ def _config_check(cfg: AppConfig) -> int:
     print(f"  mode                    : {cfg.mode}")
     print(f"  architecture            : {cfg.arch}")
     print(f"  VM assignments          : {cfg.assignments_file}")
-    print(f"  host identity source    : {cfg.host_assignments_file}")
+    print(f"  host identity source    : {cfg.classroom_assignments}")
     print(f"  private devices         : {cfg.private_devices_file}")
     print(f"  VM image root           : {cfg.vm_images_root}")
     print(f"  architecture image dir  : {cfg.vm_images_dir}")
@@ -63,16 +63,16 @@ def _config_check(cfg: AppConfig) -> int:
     print(f"  preparation host key    : {cfg.preparation_host_key}")
     print(f"  Bunny setup public key  : {cfg.provisioning_public_key}")
     print(f"  browser start page      : {cfg.browser_start_page}")
-    print(f"  VM filename suffix      : {cfg.vm_suffix or '(none)'}")
-    print(f"  lockdown local repo     : {cfg.lockdown_repo or '(not configured)'}")
+    print(f"  active host prefix      : {cfg.host_prefix}")
+    print(f"  lockdown source         : {cfg.lockdown_source}")
     print(f"  rollout image source    : {cfg.rollout_prepared_images_dir}")
     print(f"  rollout staging dir     : {cfg.rollout_staging_dir or '(not configured)'}")
     print(f"  Windows VM directory    : {cfg.rollout_windows_vm_directory}")
 
     if not cfg.assignments_file.is_file():
         print(f"WARN: active assignments file does not exist: {cfg.assignments_file}")
-    if not cfg.host_assignments_file.is_file():
-        print(f"WARN: classroom host identity source does not exist: {cfg.host_assignments_file}")
+    if not cfg.classroom_assignments.is_file():
+        print(f"WARN: classroom host identity source does not exist: {cfg.classroom_assignments}")
     if cfg.mode == "classroom":
         devices = validate_private_devices(cfg)
         counts: dict[str, int] = {}
@@ -91,10 +91,13 @@ def _config_check(cfg: AppConfig) -> int:
     if cfg.student_home_content is not None and not cfg.student_home_content.is_dir():
         print(f"WARN: student_home_content is not a directory: {cfg.student_home_content}")
     if cfg.mode == "lockdown":
-        if cfg.lockdown_repo is None:
-            print("WARN: [lockdown].repo is not configured")
-        elif not (cfg.lockdown_repo / ".git").exists():
-            print(f"WARN: configured lockdown repo is not currently available: {cfg.lockdown_repo}")
+        from .csv_model import read_rollout_csv
+
+        rows = read_rollout_csv(cfg.lockdown_assignments, host_prefix=cfg.lockdown_prefix).active_rows()
+        for course in sorted({row.raw["course"] for row in rows}):
+            repo = cfg.exam_source(course)
+            if not (repo / ".git").exists():
+                print(f"WARN: configured lockdown repo is not currently available: {repo}")
 
     print_run_controls(cfg)
     return 0
@@ -124,11 +127,7 @@ def main(argv: list[str] | None = None) -> int:
         if command == "config-check":
             return _config_check(cfg)
         if command == "generate-hosts":
-            return generate_hosts(
-                csv_path=str(cfg.host_assignments_file),
-                target_dir=str(cfg.generated_hosts_dir),
-                dry_run=cfg.run.dry_run,
-            )
+            return generate_hosts(cfg)
         if command == "build-golden":
             return build_golden(cfg)
         if command == "finalize-golden":

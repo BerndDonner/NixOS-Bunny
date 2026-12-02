@@ -1,16 +1,5 @@
 #!/usr/bin/env python3
-"""Forgejo administration for MCT lockdown/exam repositories.
-
-The exam designation is the directory name configured as ``[lockdown].repo``.
-For every active student row in ``scripts/config/rollout-lockdown.csv`` this
-script can create one private, initially empty Forgejo repository:
-
-    <exam>_<forgejo-login>
-
-The local exam Git repository remains the authoritative starting state.  It is
-copied into each lockdown VM by the existing git-bundle workflow; students push
-that history to their personal Forgejo repository later over HTTPS.
-"""
+"""Manage private per-student exam repositories from lockdown assignments."""
 
 from __future__ import annotations
 
@@ -20,17 +9,13 @@ import json
 import os
 import subprocess
 import sys
-from pathlib import Path
 from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote
 from urllib.request import Request, urlopen
 
-from mct_vm.config import CONFIG_DIR, REPO_ROOT, load_config
+from mct_vm.config import AppConfig, load_config
 from mct_vm.csv_model import CsvRow, read_rollout_csv, require_fields
-
-LOCKDOWN_CSV = CONFIG_DIR / "rollout-lockdown.csv"
-
 
 class ForgejoError(RuntimeError):
     def __init__(self, status: int | None, message: str):
@@ -201,26 +186,8 @@ def get_token() -> str:
     return prompt_secret("Forgejo API token: ")
 
 
-def _exam_repo() -> Path:
-    cfg = load_config()
-    repo = cfg.lockdown_repo
-    if repo is None:
-        raise ValueError("[lockdown].repo is empty in scripts/config/config.toml")
-
-    repos_dir = (REPO_ROOT / "repos").resolve()
-    repo = repo.resolve()
-    if repo.parent != repos_dir:
-        raise ValueError(
-            "[lockdown].repo must be a direct child of repos/ so its directory "
-            "name can be used as the exam designation"
-        )
-    if not (repo / ".git").exists():
-        raise FileNotFoundError(f"Lockdown repository is not a Git repository: {repo}")
-    return repo
-
-
-def _student_rows(owner: str) -> tuple[list[CsvRow], int]:
-    document = read_rollout_csv(LOCKDOWN_CSV)
+def _student_rows(cfg: AppConfig, owner: str) -> tuple[list[CsvRow], int]:
+    document = read_rollout_csv(cfg.lockdown_assignments, host_prefix=cfg.lockdown_prefix)
     rows = document.active_rows()
     seen: dict[str, int] = {}
     result: list[CsvRow] = []
@@ -233,21 +200,12 @@ def _student_rows(owner: str) -> tuple[list[CsvRow], int]:
         key = login.casefold()
         if key in seen:
             raise ValueError(
-                f"Duplicate Forgejo login in {LOCKDOWN_CSV}: {login} "
+                f"Duplicate Forgejo login in {cfg.lockdown_assignments}: {login} "
                 f"(lines {seen[key]} and {row.line_no})"
             )
         seen[key] = row.line_no
         result.append(row)
     return result, len(rows) - len(result)
-
-
-def _repo_name(exam: str, login: str) -> str:
-    return f"{exam}_{login}"
-
-
-def _forgejo_settings() -> tuple[str, str]:
-    cfg = load_config()
-    return f"https://{cfg.forgejo_host}", cfg.forgejo_exam_owner
 
 
 def _checked_client(base_url: str, owner: str) -> ForgejoClient:
@@ -312,14 +270,16 @@ def _process_student(
     *,
     action: str,
     owner: str,
-    exam: str,
+    cfg: AppConfig,
     row: CsvRow,
     interactive: bool,
 ) -> str:
     login = row.raw["forgejo"].strip()
     full_name = row.raw["full_name"].strip()
     course = row.raw["course"].strip()
-    name = _repo_name(exam, login)
+    exam_source = cfg.exam_source(course)
+    exam = exam_source.name
+    name = cfg.exam_repo_name(course, login)
     label = f"{full_name} ({course}, {owner}/{name})"
     repo = client.get_repo(owner, name)
     if repo is not None:
@@ -334,6 +294,8 @@ def _process_student(
             return "already"
         if interactive and not _confirm(f"Create {label}?"):
             return "skipped"
+        if not (exam_source / ".git").exists():
+            raise FileNotFoundError(f"Exam source is not a Git repository: {exam_source}")
         client.create_repo(
             name=name,
             description=f"{exam} - Prüfungsrepo für {full_name} ({login})",
@@ -363,13 +325,12 @@ def _process_student(
 
 
 def run_action(*, action: str, dry_run: bool, interactive: bool) -> int:
-    base_url, owner = _forgejo_settings()
-    exam_repo = _exam_repo()
-    exam = exam_repo.name
-    students, skipped_owner = _student_rows(owner)
+    cfg = load_config()
+    base_url, owner = f"https://{cfg.forgejo_host}", cfg.forgejo_exam_owner
+    students, skipped_owner = _student_rows(cfg, owner)
 
-    print(f"Exam repository : {exam_repo}")
-    print(f"Rollout mapping : {LOCKDOWN_CSV}")
+    print(f"Exam source     : {cfg.lockdown_source}")
+    print(f"Rollout mapping : {cfg.lockdown_assignments}")
     print(f"Forgejo         : {base_url}")
     print(f"Owner           : {owner}")
     print(f"Action          : {action}")
@@ -381,7 +342,7 @@ def run_action(*, action: str, dry_run: bool, interactive: bool) -> int:
         print("\nDry run; no Forgejo requests will be made; candidates only:")
         for row in students:
             login = row.raw["forgejo"].strip()
-            print(f"  {action}: {row.raw['full_name']} ({row.raw['course']}) -> {owner}/{_repo_name(exam, login)}")
+            print(f"  {action}: {row.raw['full_name']} ({row.raw['course']}) -> {owner}/{cfg.exam_repo_name(row.raw['course'], login)}")
         return 0
 
     if interactive and not (_running_native_windows_python_in_git_bash() or sys.stdin.isatty()):
@@ -396,7 +357,7 @@ def run_action(*, action: str, dry_run: bool, interactive: bool) -> int:
             label = f"{row.raw['full_name']} ({row.raw['course']}, {row.raw['forgejo']})"
             try:
                 status = _process_student(
-                    client, action=action, owner=owner, exam=exam,
+                    client, action=action, owner=owner, cfg=cfg,
                     row=row, interactive=interactive,
                 )
                 counts[status] += 1

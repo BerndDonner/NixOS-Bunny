@@ -25,14 +25,13 @@
 
 [workflow]
 # Exactly one image family is active at a time.
-# "classroom" uses scripts/config/rollout-classroom.csv and bunnyXX.* images.
-# "lockdown"  uses scripts/config/rollout-lockdown.csv and bunnyXX-lockdown.* images.
+# Each mode has its own assignments and host prefix below.
 mode = "classroom"
 
 # Guest/image architecture for both modes: "amd64" or "arm64".
 # Set "amd64" when preparing images for the Windows school PCs.
 # Classroom arm64 selects macos-arm64 entries from scripts/config/private-devices.csv.
-# Lockdown uses scripts/config/rollout-lockdown.csv on either architecture.
+# Lockdown uses its assignments on either architecture.
 arch = "arm64"
 
 [paths]
@@ -85,19 +84,11 @@ disk_size_gib = 64
 # Ask the guest filesystems to release unused blocks before successful shutdown.
 optimize_image_size = true
 
-[courses]
-# Private device demand is listed separately in scripts/config/private-devices.csv
-# with the exact columns: vm,profile. Supported profiles are currently
-# windows-amd64, linux-amd64 and macos-arm64.
-# Local classroom repository used as the bootstrap source.
-# {repo}=MCT_<course>; {course} is also available. build-vms transfers only
-# committed Git refs via a local bundle. A dirty index/worktree is allowed in
-# classroom mode; build-vms warns and excludes those uncommitted changes.
-source = "repos/{repo}"
-
-# Classroom Forgejo remote configured as origin. No credentials are used during
-# image building. build-vms preconfigures each personal branch to track the
-# same-named branch on origin, so a plain git push can publish it if necessary.
+[classroom]
+# Assignment paths are relative to scripts/config/. The CSV stores two-digit IDs.
+host_prefix = "bunny"
+assignments = "rollout-bunny.csv"
+source = "repos/MCT_{course}"
 student_origin = "https://forgejo.meisterk.de/Microcontrollertechnik/{repo}.git"
 
 [forgejo]
@@ -106,10 +97,10 @@ host = "forgejo.meisterk.de"
 exam_owner = "donner"
 
 [lockdown]
-# Local, independent Git repository copied into lockdown images via git bundle.
-# Keep repos/ ignored by the outer NixOS-Bunny repository. The exact exam state
-# must be committed and clean before build-vms accepts it.
-repo = "repos/MCT-Schulaufgabe1"
+host_prefix = "sharky"
+assignments = "rollout-sharky.csv"
+# Local exam source per course. Commit all intended refs before building.
+source = "repos/SA1_{course}"
 
 [rollout]
 # Directory containing finished .vmdk.zst + .sha256 pairs when rollout runs.

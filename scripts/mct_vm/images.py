@@ -54,7 +54,7 @@ def _publish_zstd(*, source: Path, building: Path, final: Path, sidecar: Path, l
 
 
 def _build_vmdk_zst(cfg: AppConfig, row: CsvRow) -> None:
-    artifacts = image_artifacts(row.vm, cfg.vm_suffix)
+    artifacts = image_artifacts(row.vm)
     qcow2 = artifacts.qcow2(cfg.vm_artifacts_dir)
     vmdk_tmp = artifacts.building_vmdk(cfg.vm_artifacts_dir)
     zst_tmp = artifacts.building_compressed(cfg.vm_artifacts_dir)
@@ -104,7 +104,7 @@ def _build_vmdk_zst(cfg: AppConfig, row: CsvRow) -> None:
 
 
 def _build_qcow2_zst(cfg: AppConfig, row: CsvRow) -> None:
-    artifacts = image_artifacts(row.vm, cfg.vm_suffix)
+    artifacts = image_artifacts(row.vm)
     qcow2 = artifacts.qcow2(cfg.vm_artifacts_dir)
     zst_tmp = artifacts.building_compressed_qcow2(cfg.vm_artifacts_dir)
     zst = artifacts.compressed_qcow2(cfg.vm_artifacts_dir)
@@ -141,7 +141,7 @@ def build_rollout_images(cfg: AppConfig) -> int:
 
     for row in rows:
         require_fields(row, ["vm"], command="build-rollout-images")
-        artifacts = image_artifacts(row.vm, cfg.vm_suffix)
+        artifacts = image_artifacts(row.vm)
         qcow2 = artifacts.qcow2(cfg.vm_artifacts_dir)
         vars_file = artifacts.vars(cfg.vm_artifacts_dir)
 

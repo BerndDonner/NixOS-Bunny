@@ -36,15 +36,10 @@ Forgejo login == student branch == student folder
 ```
 
 `mct.course` records which class repository belongs to the VM (`I3A` or `E3A`).
-The generic golden host `bunny` deliberately uses `mct.course = UNCONFIGURED`.
-
-The golden/teacher configuration `bunny` uses `mct.student = donner`.
-
-`hosts/bunnyXX.nix` is generated data.  Before building the golden image,
-regenerate it from the current `scripts/config/rollout-classroom.csv` with `generate-hosts`.  The generator removes stale
-`bunnyXX.nix` files automatically, and `flake.nix` discovers the remaining host
-files dynamically.  There is therefore only one active-VM list to maintain: the
-CSV.
+The generic host `golden` uses `mct.course = UNCONFIGURED` and
+`mct.student = donner`. Host definitions in `hosts/generated/classroom/`
+and `hosts/generated/lockdown/` are generated from their respective CSVs.
+Run `generate-hosts` after changing either assignment file. The generated definitions are not edited manually.
 
 ## Safe Git defaults
 
@@ -180,20 +175,16 @@ result and everything locally derived from it. Rebuilding is always done with
 the normal commands above. `reset-golden` is the only reset that creates a
 backup first, because the manual golden contains work that is not reproducible.
 
-`[workflow].mode` selects one output family. Classroom uses
-`scripts/config/rollout-classroom.csv` and `bunnyXX.*`; lockdown uses
-`scripts/config/rollout-lockdown.csv` and `bunnyXX-lockdown.*`. `[workflow].arch`
-selects `amd64` or `arm64` for both modes. Set it to `amd64` for the Windows
-school PCs. Classroom ARM64 `build-vms` builds only students listed as
-`macos-arm64` in `scripts/config/private-devices.csv`. Lockdown selects from
-the exam CSV on either architecture. The lockdown CSV is a deployment/exam
-selection and must be created/reviewed for the actual exam. It is **not** used
-to generate `hosts/bunnyXX.nix`.
+The active mode and architecture are selected under `[workflow]`.
+Each mode has a host prefix, an assignment CSV and a repository source in
+`config.toml`. IDs in the assignment files are two-digit strings; the
+hostname is the mode's prefix plus the ID. Both assignment files can use
+different PC mappings; matching IDs must agree on identity and course.
 
-`private-devices.csv` has exactly the columns `vm,profile`. Supported profiles
-are `windows-amd64`, `linux-amd64` and `macos-arm64`. Missing VMs simply have no
-private device. Names, courses and Forgejo identities remain authoritative in
-`rollout-classroom.csv`.
+Classroom ARM64 builds select private macOS devices; lockdown builds use
+their own assignments on either architecture. Windows rollout remains AMD64.
+Private devices use the columns `id,profile`; supported profiles are
+`windows-amd64`, `linux-amd64` and `macos-arm64`.
 
 Temporary run controls remain under `[run]`. `vms_include` / `vms_exclude`
 select rows for `build-vms`, `build-rollout-images` and their selected reset
@@ -213,7 +204,7 @@ golden-26.05.finalized.qcow2   source accepted by build-vms
 
 <golden-name>/bunny00.building.qcow2  interrupted/in-progress VM build
 <golden-name>/bunny00.qcow2           successfully built classroom VM
-<golden-name>/bunny00-lockdown.qcow2  successfully built lockdown VM
+<golden-name>/sharky00.qcow2  successfully built lockdown VM
 
 <golden-name>/bunny00.building.vmdk.zst  in-progress VMware rollout image
 <golden-name>/bunny00.vmdk.zst + .sha256 committed VMware artifact
@@ -227,16 +218,8 @@ protected source.
 
 ### Host identity generation
 
-`hosts/bunnyXX.nix` is generated **only** from the classroom identity mapping
-`scripts/config/rollout-classroom.csv`:
-
-```bash
-./scripts/mct-vm.py generate-hosts
-```
-
-This is independent of `[workflow].mode`. A lockdown CSV selects which existing
-student identities receive exam images; it must not replace or delete the
-classroom host definitions.
+Run `./scripts/mct-vm.py generate-hosts` to update both generated host
+directories, regardless of the active mode or architecture.
 
 ### Build and manually prepare the golden image
 
@@ -302,12 +285,12 @@ manual source.
 This replaces the old public `clone` + `individualize` split. For every selected
 VM without a final QCOW2/UEFI pair it copies the finalized golden to a
 `.building` pair, provisions and validates it, shuts it down, and only then
-renames the pair to the final `bunnyXX*` names. A final pair therefore means the
+renames the pair to the final host-specific names. A final pair therefore means the
 whole VM build succeeded. A stale `.building` pair from an interrupted run is
 recreated from the finalized golden.
 
 For classroom mode, `build-vms` uses the local course repository configured under
-`[courses].source` (normally `repos/MCT_<course>`). It creates a local Git bundle
+`[classroom].source` (normally `repos/MCT_<course>`). It creates a local Git bundle
 from the committed refs and configures Forgejo as the only final remote. A dirty
 index/worktree is allowed: `build-vms` prints a warning and excludes uncommitted
 and untracked changes from the bundle. No GitHub bootstrap is involved. For each
@@ -318,31 +301,16 @@ during image creation. If the remote student branch already exists, normal
 `git push` creates it.
 Student setup hooks/VS Code protection, validation and shutdown remain unchanged.
 
-For lockdown mode, `scripts/config/rollout-lockdown.csv` selects the VMs while
-`hosts/bunnyXX.nix` still comes from the classroom identity mapping. The exam
-repository is configured with:
+For lockdown, the source is selected per course from `[lockdown].source`
+(e.g. `repos/SA1_{course}`). Each source must be a clean local Git
+repository with a named current branch. All refs are bundled. The exam
+repository is copied into the VM and configured with its personal Forgejo
+HTTPS origin.
 
-```toml
-[lockdown]
-repo = "repos/MCT-Schulaufgabe1"
-```
-
-`repos/` is ignored by the outer repository and excluded from rollout staging.
-The configured exam repo must itself be a clean Git repository with a named
-current branch. `build-vms` creates a Git bundle locally and copies that bundle
-into each exam VM; no public Git server and no Forgejo credentials are needed.
-The finished exam repository receives exactly one HTTPS `origin`, derived from
-the active lockdown repository name plus the student's Forgejo login. No
-credentials are provisioned into the image; KDE/KWallet handles the student's
-normal HTTPS credentials when the first push is made.
-
-Lockdown provisioning first boots the ordinary host-specific generation so
-identity and unrestricted provisioning work normally. The exam repository is
-installed before the firewall is activated. The **last SSH session** switches to
-`bunnyXX-lockdown`, removes older NixOS system generations, rewrites the boot
-configuration, validates that exactly one system generation remains and that
-`mct-exam-firewall` is enabled/active, then powers the VM off. This prevents a
-student from selecting an older non-lockdown generation from the bootloader.
+The first rebuild targets `sharkyXX-prepare` with hostname `sharkyXX`.
+After repository provisioning, the last SSH session switches to the
+final `sharkyXX` configuration, enables the firewall, removes older
+generations and boot entries, validates the final state and powers off.
 
 In the final lockdown generation `student` is **not** a member of `wheel`.
 The only privileged fallback operation granted through sudo is stopping the
@@ -392,64 +360,23 @@ host = "forgejo.meisterk.de"
 exam_owner = "donner"
 ```
 
-The Forgejo repository name is derived from the local lockdown repository name.
-If `[lockdown].repo` is:
-
-```toml
-[lockdown]
-repo = "repos/MCT-Schulaufgabe1"
-```
-
-and a row in `scripts/config/rollout-lockdown.csv` contains Forgejo login
-`mayr`, the personal remote repository is:
-
-```text
-https://forgejo.meisterk.de/donner/MCT-Schulaufgabe1_mayr.git
-```
-
-`rollout-lockdown.csv` has the **same columns** as `rollout-classroom.csv`, but is a
-separate mapping because exam seating can use different `pcname` values.  The
-exam script reads only active rows from the lockdown CSV; a teacher row whose
-Forgejo login equals the repository owner (`donner`) is skipped.
-
-Preview the planned repositories first:
-
-```bash
-python3 scripts/forgejo-exam.py create-repos --dry-run
-```
-
-Then create missing repositories:
+The exam source template is shared by the VM builder and Forgejo
+administration. For example, `repos/SA1_{course}` resolves to
+`repos/SA1_I3A` for I3A and the personal remote is
+`SA1_I3A_<login>` under the configured exam owner.
 
 ```bash
 python3 scripts/forgejo-exam.py create-repos
-```
-
-The API token is read from `FORGEJO_TOKEN` when set, otherwise it is requested
-without echoing.  This step is deliberately idempotent: an existing private
-repository is kept, while an existing non-private repository causes an error.
-New repositories are **private and empty**. This command does not grant student
-access and does not push exam content. The lockdown VM already receives the
-committed local exam repository via Git bundle and gets the matching personal
-HTTPS `origin` during `build-vms`.
-
-Immediately before the exam, grant every student write access only to their own
-personal exam repository:
-
-```bash
-python3 scripts/forgejo-exam.py grant --dry-run
 python3 scripts/forgejo-exam.py grant
-```
-
-After the exam, remove those collaborator permissions again:
-
-```bash
-python3 scripts/forgejo-exam.py revoke --dry-run
 python3 scripts/forgejo-exam.py revoke
 ```
 
-All three Forgejo commands use the same `[lockdown].repo`, `[forgejo]` settings
-and `rollout-lockdown.csv`; there is no separate exam-name mapping to keep in
-sync.
+All commands accept `-i` to confirm each pending action with one key
+(Y/y/space/Enter accept, another regular key skips) and `--dry-run` for
+a candidate preview without API requests. Teacher rows are skipped.
+Creation leaves repositories private and empty. Grant and revoke skip
+missing repositories and use the actual collaborator state. Errors are
+reported per student and summarized with a nonzero exit status.
 
 The lockdown firewall permits DNS/NTP plus only the configured exam services:
 `ai.donner-lab.org:11434` and `${forgejo.host}:443`. The service resolves all
@@ -545,7 +472,7 @@ sudo systemctl restart mct-bootstrap-nixos-bunny.service
 - `modules/mct-vm.nix` — system/desktop/VM configuration
 - `modules/home/student.nix` — Home Manager entry point for `student`
 - `modules/home/modules/git.nix` — global Git defaults and recovery aliases
-- `hosts/*.nix` — host-specific Git identity/course data
+- `hosts/` — golden and generated host identities
 - `[golden_image].student_home_content` — explicit source tree copied into the student home before the manual phase
 - `scripts/mct_vm/golden.py` — golden build/finalization and protected-copy lifecycle
 - `scripts/mct_vm/vm_build.py` — atomic per-VM classroom/lockdown builds

@@ -1,12 +1,11 @@
 from __future__ import annotations
 
-import re
 import shutil
 from datetime import datetime
 from pathlib import Path
 
 from .artifacts import image_artifacts
-from .config import AppConfig, REPO_ROOT
+from .config import AppConfig
 from .csv_model import require_fields
 from .golden import ensure_no_live_golden_session
 from .private_devices import active_build_rows
@@ -17,24 +16,6 @@ def _selected_vms(cfg: AppConfig) -> list[str]:
     for row in rows:
         require_fields(row, ["vm"], command="reset")
     return [row.vm for row in rows]
-
-
-def _known_vms(cfg: AppConfig) -> list[str]:
-    result: set[str] = set()
-    for path in (REPO_ROOT / "hosts").glob("bunny[0-9][0-9].nix"):
-        result.add(path.stem)
-
-    # Also include stale artifacts for hosts that may have disappeared from the
-    # current CSV/hosts directory. reset-golden/reset-finalized-golden must not
-    # leave an old downstream bunnyXX image behind merely because that student
-    # is no longer active.
-    pattern = re.compile(r"^(bunny[0-9]{2})(?:-lockdown)?(?:\.|$)")
-    if cfg.vm_artifacts_dir.is_dir():
-        for path in cfg.vm_artifacts_dir.iterdir():
-            match = pattern.match(path.name)
-            if match:
-                result.add(match.group(1))
-    return sorted(result)
 
 
 def _remove(paths: list[Path] | tuple[Path, ...], *, dry_run: bool) -> None:
@@ -48,9 +29,9 @@ def _remove(paths: list[Path] | tuple[Path, ...], *, dry_run: bool) -> None:
             print(f"Removed {path}")
 
 
-def _remove_vm_family(cfg: AppConfig, *, vms: list[str], suffix: str, include_vm: bool) -> None:
+def _remove_vm_family(cfg: AppConfig, *, vms: list[str], include_vm: bool) -> None:
     for vm in vms:
-        artifacts = image_artifacts(vm, suffix)
+        artifacts = image_artifacts(vm)
         paths: list[Path] = []
         if include_vm:
             paths.extend(artifacts.vm_paths(cfg.vm_artifacts_dir))
@@ -79,7 +60,7 @@ def reset_rollout_images(cfg: AppConfig) -> int:
         print(f"WARN: no VMs selected from {source}")
         return 0
     print(f"Reset rollout images for mode={cfg.mode}: {', '.join(vms)}")
-    _remove_vm_family(cfg, vms=vms, suffix=cfg.vm_suffix, include_vm=False)
+    _remove_vm_family(cfg, vms=vms, include_vm=False)
     print("Nothing was rebuilt. Run `./scripts/mct-vm.py build-rollout-images` when ready.")
     return 0
 
@@ -91,7 +72,7 @@ def reset_vms(cfg: AppConfig) -> int:
         print(f"WARN: no VMs selected from {source}")
         return 0
     print(f"Reset built VMs for mode={cfg.mode}: {', '.join(vms)}")
-    _remove_vm_family(cfg, vms=vms, suffix=cfg.vm_suffix, include_vm=True)
+    _remove_vm_family(cfg, vms=vms, include_vm=True)
     print("Nothing was rebuilt. Run `./scripts/mct-vm.py build-vms` when ready.")
     return 0
 

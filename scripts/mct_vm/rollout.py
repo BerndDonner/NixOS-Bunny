@@ -1012,7 +1012,7 @@ def rollout_images(cfg: AppConfig) -> int:
     failures = 0
 
     try:
-        doc = read_rollout_csv(cfg.assignments_file)
+        doc = read_rollout_csv(cfg.assignments_file, host_prefix=cfg.host_prefix)
         active_rows = doc.active_rows()
         rollout_rows = select_rows(
             active_rows,
@@ -1055,7 +1055,7 @@ def rollout_images(cfg: AppConfig) -> int:
             require_fields(row, ["pcname", "vm"], command="rollout")
             pc = row.raw["pcname"].strip()
 
-            artifacts = image_artifacts(row.vm, cfg.vm_suffix)
+            artifacts = image_artifacts(row.vm)
             local_image = artifacts.compressed(cfg.rollout_prepared_images_dir)
             local_sidecar = artifacts.checksum(cfg.rollout_prepared_images_dir)
 
@@ -1084,7 +1084,7 @@ def rollout_images(cfg: AppConfig) -> int:
         )
 
         for row, pc, deploy_vm, sha in selected:
-            artifacts = image_artifacts(row.vm, cfg.vm_suffix)
+            artifacts = image_artifacts(row.vm)
             try:
                 deploy_one(
                     pc=pc,
