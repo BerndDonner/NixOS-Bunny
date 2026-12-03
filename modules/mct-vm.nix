@@ -192,9 +192,8 @@ in {
   # KWallet (Plasma 6) via PAM, so the wallet unlocks on login
   security.pam.services.sddm.kwallet.enable = true;
 
-  # Autologin
+  # A password-based login lets PAM unlock KWallet.
   services.displayManager.autoLogin.enable = false;
-  services.displayManager.autoLogin.user = username;
 
   # --- Provisioning SSH
   # Socket activation keeps the sshd process stopped until an SSH connection
@@ -217,6 +216,7 @@ in {
     isNormalUser = true;
     createHome = true;
     extraGroups = [ "wheel" "dialout" ];
+    # Initial login only; the user may change the password with passwd.
     initialPassword = "mct";
     shell = pkgs.bashInteractive;
     # The public half is versioned with the VM definition. The private half

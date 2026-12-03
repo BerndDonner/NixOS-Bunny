@@ -168,11 +168,22 @@ class PasswordTests(unittest.TestCase):
         with patch.object(vm_build.getpass, "getpass", side_effect=[password, password]) as prompt:
             self.assertEqual(vm_build._prompt_lockdown_password(), password)
             self.assertEqual(prompt.call_count, 2)
-        subprocess.run(["bash", "-n"], input=vm_build._lockdown_finalize_script(password),
-                       text=True, check=True)
+        script = vm_build._lockdown_finalize_script(password)
+        subprocess.run(["bash", "-n"], input=script, text=True, check=True)
+
+        # Exercise the actual password-setting command, without modifying
+        # real accounts or requiring root privileges on the test host.
+        commands = [line for line in script.splitlines() if "| chpasswd" in line]
+        self.assertEqual(len(commands), 1)
+        result = subprocess.run(
+            ["bash", "-s"], input="chpasswd() { cat; }\n" + commands[0] + "\n",
+            text=True, capture_output=True, check=True,
+        )
+        self.assertEqual(result.stdout, f"root:{password}\n")
 
     def test_invalid_or_mismatched_password(self):
-        for pair in (("a", "b"), ("", ""), ("a\nb", "a\nb"), ("a\x00b", "a\x00b")):
+        for pair in (("a", "b"), ("", ""), ("mct", "mct"),
+                     ("a\nb", "a\nb"), ("a\x00b", "a\x00b")):
             with self.subTest(pair=pair), patch.object(vm_build.getpass, "getpass", side_effect=pair):
                 with self.assertRaises(ValueError):
                     vm_build._prompt_lockdown_password()

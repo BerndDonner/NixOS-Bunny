@@ -238,10 +238,12 @@ def _prompt_lockdown_password() -> str:
     # getpass must not fall back to echoed input on a non-interactive terminal.
     with warnings.catch_warnings():
         warnings.simplefilter("error", getpass.GetPassWarning)
-        password = getpass.getpass("Shared exam fallback password: ")
+        password = getpass.getpass("Shared exam root password (teacher only): ")
         confirmation = getpass.getpass("Repeat password (use the same one when resuming): ")
     if not password or any(char in password for char in "\r\n\x00"):
         raise ValueError("Password must not be empty or contain CR, LF or NUL")
+    if password == "mct":
+        raise ValueError("The exam root password must differ from the initial student password")
     if password != confirmation:
         raise ValueError("Passwords do not match")
     return password
@@ -274,9 +276,10 @@ if command -v nft >/dev/null 2>&1; then
     nft list table inet mct_exam >/dev/null || fail "mct_exam nftables table is missing"
 fi
 
-# Set the shared fallback password only after the lockdown generation is active.
+# Set only the shared teacher root password after the lockdown switch.
+# Keep the student login and KWallet password independent of administration.
 # The password never enters Nix evaluation/the Nix store and is not logged.
-printf '%s:%s\n' student __PASSWORD__ | chpasswd
+printf '%s:%s\n' root __PASSWORD__ | chpasswd
 
 fstrim -av || true
 echo "LOCKDOWN_FINALIZATION_OK"
@@ -452,7 +455,7 @@ def build_vms(cfg: AppConfig) -> int:
 
     configuration_revision = require_clean_published_source(cfg, command="build-vms")
     learning_origin = learning_path.forgejo_origin(cfg.learning_path, cfg.forgejo_host)
-    fallback_password = _prompt_lockdown_password() if cfg.mode == "lockdown" else None
+    root_password = _prompt_lockdown_password() if cfg.mode == "lockdown" else None
     timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     run_log_dir = cfg.logs_dir / f"build-vms-{cfg.mode}-{timestamp}"
     run_log_dir.mkdir(parents=True, exist_ok=True)
@@ -609,7 +612,7 @@ def build_vms(cfg: AppConfig) -> int:
                     # intentionally blocked. Cleanup, validation and poweroff all
                     # happen inside this already-established connection.
                     target = vm
-                    assert fallback_password is not None
+                    assert root_password is not None
                     print(f"[{vm}] switching to final lockdown generation and removing older generations...")
                     quoted_args = " ".join(shlex.quote(arg) for arg in [target, target])
                     # Start one root shell while the normal classroom generation still
@@ -621,7 +624,7 @@ def build_vms(cfg: AppConfig) -> int:
                             f"sudo bash -s -- {quoted_args}",
                         ],
                         log_path=vm_log,
-                        input_text=_lockdown_finalize_script(fallback_password),
+                        input_text=_lockdown_finalize_script(root_password),
                         check=False,
                     )
                     if "LOCKDOWN_FINALIZATION_OK" not in (proc.stdout or ""):

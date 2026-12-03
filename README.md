@@ -329,34 +329,51 @@ After repository provisioning, the last SSH session switches to the
 final `sharkyXX` configuration, enables the firewall, removes older
 generations and boot entries, validates the final state and powers off.
 
-In the final lockdown generation `student` is **not** a member of `wheel`.
-The only privileged fallback operation granted through sudo is stopping the
-exam firewall, and it requires the shared fallback password entered during
-`build-vms`.
+### Login and teacher administration
 
-### Fallback submission: deliberately open the network
+Both Bunny and Sharky use the initial local login `student` / `mct`.
+Automatic login is disabled. Students may change their own login password with
+`passwd`; a change is not mandatory. KWallet unlocks via SDDM PAM when its
+password matches the login password. After changing the login password, update
+the KWallet password too if necessary. Git uses the libsecret credential helper.
 
-Normal exam submission is Git over HTTPS. If that path is unavailable, the
-teacher can give the affected student the shared fallback password. The
-student then runs exactly:
+Bunny retains passwordless sudo. In the final Sharky generation `student` is
+not a member of `wheel`. Sudo permits administrative commands as root, but
+authenticates against the separate root password, not the student's password.
+Sudo authentication is not cached.
+
+`build-vms` prompts once for the shared teacher-only root password and its
+confirmation before building any pending exam VMs. It must not be `mct`.
+The password is set at finalization, without changing the student's password;
+it is not stored in Git, configuration, the Nix store or build logs. When
+resuming a partial build, use the same root password; completed images are
+not changed. Never disclose this password to students: it grants full root
+access.
+
+### Teacher-only emergency repairs
+
+Normal exam submission is Git over HTTPS. If repairs are needed, the teacher
+should authenticate personally from a trusted console, not an untrusted
+student-controlled shell. For example, the teacher can stop the firewall for
+fallback submission with:
 
 ```bash
 sudo /run/current-system/sw/bin/systemctl stop mct-exam-firewall.service
 ```
 
 This intentionally flushes the lockdown nftables ruleset and opens the network.
-The command is printed prominently whenever the student opens a new interactive
-Bash terminal in a lockdown VM, so there is no separate fallback file to find.
+Restart the firewall after repairs if the exam is continuing:
 
-`build-vms` prompts once for the shared password and a confirmation before
-building any pending exam VMs. It is not stored in Git, configuration, the
-Nix store or build logs. When resuming a partial build, enter the same password
-again; otherwise already completed VMs will retain their old password.
-Keep the password private until fallback submission is necessary.
+```bash
+sudo /run/current-system/sw/bin/systemctl start mct-exam-firewall.service
+```
 
-Existing lockdown images built before this hardening must be rebuilt (`reset-vms`
-then `build-vms` in lockdown mode); changing the repository alone cannot remove
-`wheel` from an already-built image.
+A reboot also starts the firewall again. Close any privileged shell before
+returning control to the student. SSH root and password login remain disabled.
+
+Rebuild existing Sharky images (`reset-vms` then `build-vms` in lockdown
+mode) to apply the new password and sudo policy. The Golden image need not be
+rebuilt.
 
 ### Create per-student Forgejo exam repositories
 

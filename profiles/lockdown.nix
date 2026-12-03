@@ -2,7 +2,7 @@
 
 {
   # Lockdown must stay small: the normal MCT VM remains the base system.
-  # This profile only adds the exam firewall.
+  # This profile adds the exam firewall and teacher-only administration.
   #
   # Intended operation:
   #   systemctl start mct-exam-firewall  -> activate exam lockdown
@@ -17,33 +17,25 @@
   networking.firewall.enable = false;
   networking.nftables.enable = true;
 
-  # In lockdown the student is deliberately not an administrator.  The only
-  # privileged fallback action is opening the network for manual submission,
-  # and sudo must authenticate with the shared exam password.
+  # Keep the student's login independent of teacher administration.
+  # Only the teacher knows the root password set during VM finalization.
   users.users.student.extraGroups = lib.mkForce [ "dialout" ];
   security.sudo.wheelNeedsPassword = lib.mkForce true;
+  security.sudo.extraConfig = ''
+    Defaults:student rootpw, timestamp_timeout=0
+  '';
   security.sudo.extraRules = [
     {
       users = [ "student" ];
+      runAs = "root";
       commands = [
         {
-          command = "/run/current-system/sw/bin/systemctl stop mct-exam-firewall.service";
+          command = "ALL";
           options = [ "PASSWD" ];
         }
       ];
     }
   ];
-
-  # Make the fallback command impossible to miss when a terminal is opened.
-  # It is harmless without the shared exam password and is the only sudo command
-  # available to the student in lockdown mode.
-  programs.bash.interactiveShellInit = lib.mkAfter ''
-    echo
-    echo "=== MCT-Prüfung: Fallback-Abgabe ==="
-    echo "Nur falls die Git-Abgabe nicht funktioniert und die Lehrkraft das Passwort freigibt:"
-    echo "  sudo /run/current-system/sw/bin/systemctl stop mct-exam-firewall.service"
-    echo
-  '';
 
   systemd.services.mct-exam-firewall = {
     description = "MCT exam lockdown firewall";

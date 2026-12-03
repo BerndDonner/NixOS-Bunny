@@ -7,9 +7,9 @@ See [README.md](../README.md) for the image lifecycle.
 - `scripts/config/rollout-sharky.csv` must be created/reviewed for the actual exam seating/selection.
 - `[lockdown].source` must resolve to the clean local exam Git repository for each selected course under ignored `repos/`.
 - Pilot-test one classroom and one lockdown VM end-to-end on AMD64; repeat on ARM64 if that architecture is used. Check identity, selected branch, VS Code workspace, Arduino compile/upload, and Git origin. For lockdown, verify final switch, old-generation removal, bootloader update, firewall validation and cold boot.
-- Lockdown sudo is hardened: `student` is removed from `wheel`; only the exact password-protected firewall-stop command is allowed. Verify the shared fallback password before the exam.
+- Verify the local login student / mct, optional passwd change and KWallet unlock on both VM types. On Sharky, verify that sudo rejects both the initial and a changed student password, accepts only the separate teacher root password, and prompts again on the next invocation. Never disclose the root password to students.
 - Git/HTTPS is the normal exam submission path; pilot-test create-repos -> build-vms origin -> grant -> git push -> revoke end-to-end.
-- In a cold-booted lockdown VM, test Forgejo HTTPS and `ai.donner-lab.org:11434` (if AI is running), and confirm unrelated HTTPS destinations are blocked. Test `git pull` of a content-only learning-path update followed by `nix run`, including after garbage collection. Test the fallback sudo command separately and verify that normal administrative sudo is denied.
+- In a cold-booted lockdown VM, test Forgejo HTTPS and `ai.donner-lab.org:11434` (if AI is running), and confirm unrelated HTTPS destinations are blocked. Test `git pull` of a content-only learning-path update followed by `nix run`, including after garbage collection. Test teacher-only administrative sudo, including stopping and restarting the firewall and its automatic activation after reboot.
 
 ## Remaining cleanup
 
