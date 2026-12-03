@@ -2,6 +2,7 @@
 
 from dataclasses import replace
 import importlib.util
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -131,19 +132,70 @@ class WorkflowTests(unittest.TestCase):
             self.assertTrue(dest.stat().st_mode & 0o200)
         self.assertFalse(source.stat().st_mode & 0o200)
 
-    def test_firewall_script_syntax_and_atomic_update(self):
+    def firewall_script(self):
         # Nix interpolation is limited to these two constructs in the shell.
         source = (ROOT / "profiles/lockdown.nix").read_text()
         script = source.split("    script = ''\n", 1)[1].rsplit("    '';", 1)[0]
         script = "\n".join(line[6:] for line in script.splitlines())
         script = script.replace("${lib.escapeShellArg forgejoHost}", "forgejo.example.invalid")
-        script = script.replace("''${", "${")
+        return script.replace("''${", "${")
+
+    def test_firewall_script_syntax_and_atomic_update(self):
+        script = self.firewall_script()
         subprocess.run(["bash", "-n"], input=script, text=True, check=True)
         self.assertIn('nft -f - <<NFT_EOF\nflush ruleset\ntable inet mct_exam', script)
         self.assertNotIn("nft flush ruleset", script)
         self.assertIn('AI_HOST="ai.donner-lab.org"', script)
         self.assertIn('AI_PORT="11434"', script)
         self.assertIn('FORGEJO_PORT="443"', script)
+
+
+    def test_firewall_generated_endpoint_rules(self):
+        resolv = self.root / "resolv.conf"
+        resolv.write_text("nameserver 192.0.2.53\n")
+        script = self.firewall_script().replace("/etc/resolv.conf", str(resolv))
+        bindir = self.root / "bin"
+        bindir.mkdir()
+        capture = self.root / "nft-rules"
+        commands = {
+            "nft": '#!/bin/sh\n[ "$*" = "-f -" ] || exit 1\ncat >> "$CAPTURE"\n',
+            "sleep": "#!/bin/sh\nexit 0\n",
+            "getent": '''#!/bin/sh
+case "$1:$2" in
+  ahostsv4:ai.donner-lab.org) [ "$AI" = yes ] && echo "192.0.2.10 STREAM" ;;
+  ahostsv6:ai.donner-lab.org) [ "$AI" = yes ] && echo "::ffff:192.0.2.10 STREAM" ;;
+  ahostsv4:forgejo.example.invalid) [ "$FORGEJO" = yes ] && echo "192.0.2.20 STREAM" ;;
+  ahostsv6:forgejo.example.invalid) [ "$FORGEJO" = yes ] && echo "2001:db8::20 STREAM" ;;
+esac
+''',
+        }
+        for name, body in commands.items():
+            path = bindir / name
+            path.write_text(body)
+            path.chmod(0o755)
+        ai_rules = ["ip daddr 192.0.2.10 tcp dport 11434 accept",
+                    "ip6 daddr ::ffff:192.0.2.10 tcp dport 11434 accept"]
+        forgejo_rules = ["ip daddr 192.0.2.20 tcp dport 443 accept",
+                         "ip6 daddr 2001:db8::20 tcp dport 443 accept"]
+        for ai, forgejo in ((True, True), (True, False), (False, True), (False, False)):
+            with self.subTest(ai=ai, forgejo=forgejo):
+                capture.write_text("")
+                env = dict(os.environ, PATH=f"{bindir}:{os.environ['PATH']}", CAPTURE=str(capture),
+                           AI="yes" if ai else "no", FORGEJO="yes" if forgejo else "no")
+                result = subprocess.run(["bash", "-s"], input=script, env=env,
+                                        capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                empty, base, final = capture.read_text().split("flush ruleset\n")
+                self.assertEqual(empty, "")
+                for rules in (base, final):
+                    self.assertIn("policy drop;", rules)
+                    self.assertIn("ip daddr 192.0.2.53 udp dport 53 accept", rules)
+                def endpoints(rules):
+                    return [line.strip() for line in rules.splitlines()
+                            if "tcp dport 11434" in line or "tcp dport 443" in line]
+                self.assertEqual(endpoints(base), [])
+                self.assertEqual(endpoints(final),
+                                 (ai_rules if ai else []) + (forgejo_rules if forgejo else []))
 
 
 if __name__ == "__main__":

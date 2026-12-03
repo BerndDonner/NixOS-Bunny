@@ -291,11 +291,23 @@ renames the pair to the final host-specific names. A final pair therefore means 
 whole VM build succeeded. A stale `.building` pair from an interrupted run is
 recreated from the finalized golden.
 
+Before provisioning missing VMs, `build-vms` requires a clean host NixOS-Bunny
+checkout matching the published bootstrap HEAD and records that commit once.
+In each temporary VM it fetches the existing NixOS-Bunny origin, switches to
+`master`, fast-forwards to the recorded commit and verifies HEAD, even when the
+Golden already contains that commit. It then copies the host file and
+`config.toml` before the first rebuild. This updates the versioned system
+configuration without rebuilding or modifying the protected Golden. A Golden
+with a dirty or incompatible checkout fails rather than silently discarding
+changes. Later manual Git operations can use the normal tracking branch.
+Already finished VM pairs remain skipped; reset them explicitly to rebuild.
+
 For classroom mode, `build-vms` uses the local course repository configured under
 `[classroom].source` (normally `repos/MCT_<course>`). It creates a local Git bundle
 from the committed refs and configures Forgejo as the only final remote. A dirty
 index/worktree is allowed: `build-vms` prints a warning and excludes uncommitted
-and untracked changes from the bundle. No GitHub bootstrap is involved. For each
+and untracked changes from the bundle. No GitHub bootstrap is involved for the
+course repository itself. For each
 student VM, the personal branch is configured locally with `origin` and the
 same-named remote branch as its upstream metadata. This does not contact Forgejo
 during image creation. If the remote student branch already exists, normal

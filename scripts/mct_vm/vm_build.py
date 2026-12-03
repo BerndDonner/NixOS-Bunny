@@ -12,6 +12,7 @@ from pathlib import Path
 from .artifacts import image_artifacts
 from .config import AppConfig, CONFIG_PATH, REPO_ROOT
 from .csv_model import CsvRow, require_fields
+from .golden import require_clean_published_source
 from .private_devices import active_build_rows
 from . import learning_path
 from .runtime import (
@@ -87,6 +88,26 @@ def _copy_binary_via_ssh(*, source: Path, remote_path: str, key: Path, log_path:
     _append_log(log_path, output)
     if proc.returncode != 0:
         raise subprocess.CalledProcessError(proc.returncode, cmd, output=output)
+
+
+def _sync_configuration_script() -> str:
+    return r'''set -euo pipefail
+
+revision=$1
+cd "$HOME/NixOS-Bunny"
+[[ -z "$(git status --porcelain=v1 --untracked-files=all)" ]] || {
+    echo "ERROR: Golden NixOS-Bunny checkout is not clean" >&2
+    exit 1
+}
+git fetch origin
+git switch master
+git merge --ff-only "$revision"
+[[ "$(git rev-parse HEAD)" == "$revision" ]] || {
+    echo "ERROR: NixOS-Bunny HEAD differs from requested $revision" >&2
+    exit 1
+}
+echo "NixOS-Bunny configuration synchronized: $revision (master)"
+'''
 
 
 def _provision_repo_script() -> str:
@@ -429,6 +450,7 @@ def build_vms(cfg: AppConfig) -> int:
         print(f"Build complete: 0 built, {skipped_count} already complete.")
         return 0
 
+    configuration_revision = require_clean_published_source(cfg, command="build-vms")
     learning_origin = learning_path.forgejo_origin(cfg.learning_path, cfg.forgejo_host)
     fallback_password = _prompt_lockdown_password() if cfg.mode == "lockdown" else None
     timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
@@ -493,9 +515,11 @@ def build_vms(cfg: AppConfig) -> int:
                 wait_for_ssh_service(qemu=qemu)
                 verify_ssh_login(cfg.preparation_host_key)
 
+                print(f"[{vm}] synchronizing NixOS-Bunny to {configuration_revision[:12]}...")
                 _run_logged(
-                    [*ssh_base(cfg.preparation_host_key), "test -f /home/student/NixOS-Bunny/flake.nix && test -d /home/student/NixOS-Bunny/hosts"],
+                    remote_script_command(cfg.preparation_host_key, [configuration_revision]),
                     log_path=vm_log,
+                    input_text=_sync_configuration_script(),
                 )
                 local_host_file = cfg.host_file(vm)
                 guest_root = "/home/student/NixOS-Bunny"

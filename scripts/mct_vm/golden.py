@@ -162,28 +162,18 @@ def _git_capture(*args: str) -> str:
     return proc.stdout.strip()
 
 
-def _require_clean_published_source(cfg: AppConfig) -> None:
-    """Require the local flake source to equal the repository cloned by the Golden."""
+def require_clean_published_source(cfg: AppConfig, *, command: str) -> str:
+    """Return the exact published NixOS-Bunny revision for a build."""
 
-    inside = _git_capture("rev-parse", "--is-inside-work-tree")
-    if inside != "true":
-        raise RuntimeError(
-            f"build-golden requires {REPO_ROOT} to be a Git working tree so its "
-            "published state can be verified."
-        )
+    if _git_capture("rev-parse", "--is-inside-work-tree") != "true":
+        raise RuntimeError(f"{command} requires {REPO_ROOT} to be a Git working tree.")
 
     status = _git_capture("status", "--porcelain=v1", "--untracked-files=all")
     if status:
-        rendered = "\n".join(f"  {line}" for line in status.splitlines())
         raise RuntimeError(
-            "Refusing to build the Golden image from an unpublished NixOS-Bunny state.\n"
-            "build-golden evaluates the local checkout, but the Golden VM later "
-            "bootstraps /home/student/NixOS-Bunny from the published repository. "
-            "If those states differ, build-vms can evaluate a different architecture "
-            "or configuration than the Golden image was built from.\n\n"
-            "Working tree has uncommitted/untracked changes:\n"
-            f"{rendered}\n\n"
-            "Commit and push the exact intended NixOS-Bunny state before running build-golden."
+            f"{command} requires a clean NixOS-Bunny checkout.\n"
+            f"{status}\n"
+            "Commit and push the exact intended configuration before building."
         )
 
     local_head = _git_capture("rev-parse", "HEAD")
@@ -197,28 +187,24 @@ def _require_clean_published_source(cfg: AppConfig) -> None:
     )
     if proc.returncode != 0 or not proc.stdout.strip():
         detail = (proc.stderr or proc.stdout).strip()
-        suffix = f"\nGit said: {detail}" if detail else ""
         raise RuntimeError(
-            "Could not verify the published NixOS-Bunny bootstrap revision.\n"
+            f"Could not verify the published NixOS-Bunny bootstrap revision.\n"
             f"  bootstrap repository: {remote}\n"
-            "build-golden refuses to continue because the Golden VM later clones "
-            f"that repository and must receive the exact local build state.{suffix}"
+            f"  Git said: {detail}"
         )
 
     published_head = proc.stdout.split()[0]
     if local_head != published_head:
         raise RuntimeError(
-            "Refusing to build the Golden image because local HEAD is not the "
-            "published bootstrap revision.\n"
-            "build-golden evaluates the local checkout, while the Golden VM later "
-            "clones the published repository into /home/student/NixOS-Bunny.\n\n"
-            f"  local HEAD         : {local_head}\n"
-            f"  published HEAD     : {published_head}\n"
-            f"  bootstrap repository: {remote}\n\n"
-            "Push the exact intended commit before running build-golden."
+            f"{command} requires local HEAD to match the published bootstrap revision.\n"
+            f"  local HEAD          : {local_head}\n"
+            f"  published HEAD      : {published_head}\n"
+            f"  bootstrap repository: {remote}\n"
+            "Push the exact intended commit before building."
         )
 
     print(f"NixOS-Bunny source preflight: clean and published ({local_head[:12]})")
+    return local_head
 
 
 def _copy_home_overlay(source_root: Path, *, key: Path) -> None:
@@ -432,7 +418,7 @@ def build_golden(cfg: AppConfig) -> int:
         print("Use reset-golden if this work image should be discarded.")
         return 0
 
-    _require_clean_published_source(cfg)
+    require_clean_published_source(cfg, command="build-golden")
 
     print("Build golden image and prepare it for manual work")
     print(f"  work image            : {cfg.golden_building_image}")

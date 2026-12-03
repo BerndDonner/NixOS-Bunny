@@ -219,14 +219,17 @@
       FORGEJO_RESOLVED="$(resolve_host "$FORGEJO_HOST" || true)"
       ENDPOINT_RULES=""
 
+      # Command substitution strips trailing newlines; restore a separator
+      # after each endpoint so adjacent nftables rules cannot be joined.
+
       if [ -n "$AI_RESOLVED" ]; then
-        ENDPOINT_RULES="''${ENDPOINT_RULES}$(append_endpoint_rules "$AI_RESOLVED" "$AI_PORT")"
+        ENDPOINT_RULES+="$(append_endpoint_rules "$AI_RESOLVED" "$AI_PORT")"$'\n'
       else
         echo "WARN: $AI_HOST unresolved; Ollama remains blocked." >&2
       fi
 
       if [ -n "$FORGEJO_RESOLVED" ]; then
-        ENDPOINT_RULES="''${ENDPOINT_RULES}$(append_endpoint_rules "$FORGEJO_RESOLVED" "$FORGEJO_PORT")"
+        ENDPOINT_RULES+="$(append_endpoint_rules "$FORGEJO_RESOLVED" "$FORGEJO_PORT")"$'\n'
       else
         echo "WARN: $FORGEJO_HOST unresolved; Forgejo remains blocked." >&2
       fi

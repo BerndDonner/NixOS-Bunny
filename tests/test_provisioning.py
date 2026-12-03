@@ -64,6 +64,40 @@ class ProvisioningTests(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
         return self.home / name
 
+    def test_configuration_sync_pins_revision_and_preserves_tracking_branch(self):
+        self.git("-C", self.source, "push", self.remote, "master")
+        checkout = self.home / "NixOS-Bunny"
+        self.git("clone", "--branch", "master", self.remote, checkout)
+        initial = self.git("-C", checkout, "rev-parse", "HEAD")
+        (self.source / "README.md").write_text("update\n")
+        self.commit("update")
+        pinned = self.git("-C", self.source, "rev-parse", "HEAD")
+        (self.source / "README.md").write_text("later\n")
+        self.commit("later")
+        latest = self.git("-C", self.source, "rev-parse", "HEAD")
+        self.git("-C", self.source, "push", self.remote, "master")
+
+        def sync(revision):
+            return subprocess.run(
+                ["bash", "-s", "--", revision], input=vm_build._sync_configuration_script(),
+                env=self.env, capture_output=True, text=True,
+            )
+
+        # A newer remote HEAD must not change the pinned build revision.
+        for revision in (initial, pinned, pinned):
+            with self.subTest(revision=revision):
+                result = sync(revision)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(self.git("-C", checkout, "rev-parse", "HEAD"), revision)
+                self.assertEqual(self.git("-C", checkout, "branch", "--show-current"), "master")
+                self.assertEqual(self.git("-C", checkout, "rev-parse", "--abbrev-ref", "@{upstream}"),
+                                 "origin/master")
+        self.assertNotEqual(sync(initial).returncode, 0)
+        self.git("-C", checkout, "pull", "--ff-only")
+        self.assertEqual(self.git("-C", checkout, "rev-parse", "HEAD"), latest)
+        (checkout / "README.md").write_text("local edits\n")
+        self.assertNotEqual(sync(latest).returncode, 0)
+
     def test_exam_branches_tags_and_plain_push(self):
         self.git("-C", self.source, "switch", "-c", "extra")
         (self.source / "extra.txt").write_text("other branch\n")
