@@ -27,13 +27,13 @@
 [workflow]
 # Exactly one image family is active at a time.
 # Each mode has its own assignments and host prefix below.
-mode = "classroom"
+mode = "lockdown"
 
 # Guest/image architecture for both modes: "amd64" or "arm64".
 # Set "amd64" when preparing images for the Windows school PCs.
 # Classroom arm64 selects macos-arm64 entries from scripts/config/private-devices.csv.
 # Lockdown uses its assignments on either architecture.
-arch = "arm64"
+arch = "amd64"
 
 [paths]
 # Root for architecture-separated VM images. mct-vm automatically uses
@@ -51,7 +51,7 @@ logs_dir = "logs"
 #   golden-26.09.finalizing.qcow2 - disposable finalization copy
 #   golden-26.09.finalized.qcow2  - immutable source for build-vms
 # and matching *.OVMF_VARS.fd files automatically.
-file = "golden-26.09.qcow2"
+file = "golden-exam.qcow2"
 
 # Tree overlaid onto /home/student during build-golden. All entries, including
 # dotfiles, are copied recursively; Git management metadata (.git, .gitignore,
@@ -104,7 +104,7 @@ exam_owner = "donner"
 host_prefix = "sharky"
 assignments = "rollout-sharky.csv"
 # Local exam source per course. Commit all intended refs before building.
-source = "repos/SA1_{course}"
+source = "repos/MCT_AP26"
 
 [rollout]
 # Directory containing finished .vmdk.zst + .sha256 pairs when rollout runs.
@@ -114,7 +114,7 @@ prepared_images_dir = "images"
 # generated image set and copies the tooling, but excludes private repos/. The
 # root images/ directory remains the amd64 school rollout; private/ is a fully
 # self-contained copy of all private-device artifacts across amd64 and arm64.
-staging_dir = "/run/media/bernd/Extreme SSD/rollout_2627_3"
+staging_dir = "/run/media/bernd/Extreme SSD/rollout_I3A_SA1"
 
 # Target directory on the Windows classroom PCs.
 windows_vm_directory = 'C:\Virtual_Machines'
@@ -127,11 +127,11 @@ windows_vm_directory = 'C:\Virtual_Machines'
 [run]
 # Select rows for build-vms, build-rollout-images and the corresponding reset
 # commands. Matching is case-insensitive against CSV fields and full-name words.
-vms_include = ["*"]
+vms_include = ["00"]
 vms_exclude = []
 
 # Separate selectors used only by Windows rollout.
-rollout_include = ["*"]
+rollout_include = ["00"]
 rollout_exclude = []
 
 # Show/validate planned work without modifying images, SSD staging or PCs.
