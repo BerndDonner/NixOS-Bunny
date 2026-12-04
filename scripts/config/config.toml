@@ -7,7 +7,7 @@
 #   ./scripts/mct-vm.py config-check
 #   ./scripts/mct-vm.py generate-hosts
 #   ./scripts/mct-vm.py build-golden
-#   # manual work in the visible golden VM; shut it down cleanly
+#   ./scripts/mct-vm.py manual-golden
 #   ./scripts/mct-vm.py finalize-golden
 #   ./scripts/mct-vm.py build-vms
 #   ./scripts/mct-vm.py build-rollout-images

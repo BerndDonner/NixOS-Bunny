@@ -414,7 +414,7 @@ def build_golden(cfg: AppConfig) -> int:
         )
     if building_state == "complete":
         print(f"A golden work image already exists: {cfg.golden_building_image}")
-        print("Continue the manual work if needed, shut it down cleanly, then run finalize-golden.")
+        print("Continue the manual work if needed.")
         print("Use reset-golden if this work image should be discarded.")
         return 0
 
@@ -494,9 +494,6 @@ def build_golden(cfg: AppConfig) -> int:
         print()
         print("build-golden automatic preparation is complete.")
         print("The visible VM is now ready for the manual Golden setup; it is safe to log in.")
-        print("During manual setup, open ~/MCT.code-workspace once in VS Code and close VS Code cleanly.")
-        print("When the manual work is finished, shut the VM down cleanly, then run:")
-        print("  ./scripts/mct-vm.py finalize-golden")
         return 0
     except Exception:
         qemu = locals().get("manual_qemu", prep_qemu)

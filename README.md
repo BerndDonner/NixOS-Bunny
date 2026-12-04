@@ -154,7 +154,7 @@ temporary selections and operational documentation live in
 ./scripts/mct-vm.py config-check
 ./scripts/mct-vm.py generate-hosts
 ./scripts/mct-vm.py build-golden
-# manual work in the visible golden VM, then clean shutdown
+./scripts/mct-vm.py manual-golden
 ./scripts/mct-vm.py finalize-golden
 ./scripts/mct-vm.py build-vms
 ./scripts/mct-vm.py build-rollout-images
@@ -249,9 +249,18 @@ identical.
    `.gitmodules`);
 5. leaves the VM running for the deliberate manual setup.
 
-Perform the checklist in `doc/golden-manual-checklist.md`, then shut the visible
-VM down cleanly. The `.building` file contains the manual work until
-`finalize-golden` promotes it to the protected stable name.
+Run `./scripts/mct-vm.py manual-golden` on the build host while working in
+the visible VM. The interactive checklist reads its tasks from
+[doc/golden-manual-checklist.md](doc/golden-manual-checklist.md).
+Use Up/Down to select a task, Space to toggle it, and q to quit.
+Progress is not saved and the checklist does not modify the VM.
+The student-home overlay is maintained in
+[golden-files-to-copy](https://github.com/BerndDonner/golden-files-to-copy).
+
+Shut the VM down cleanly after completing the manual work. The `.building`
+file contains the manual work until `finalize-golden` promotes it to the
+protected stable name. Successful pipeline commands print the next command;
+they never execute it automatically.
 
 ### Finalize without touching the manual golden
 

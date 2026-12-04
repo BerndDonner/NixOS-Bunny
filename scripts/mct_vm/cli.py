@@ -6,6 +6,7 @@ from .config import CONFIG_PATH, AppConfig, load_config, print_run_controls
 from .csv_model import read_rollout_csv
 from .golden import build_golden, finalize_golden
 from .images import build_rollout_images
+from .manual_golden import manual_golden
 from .vm_build import build_vms
 from .learning_path import forgejo_origin
 from .nixgen import generate_hosts
@@ -24,15 +25,19 @@ from .stage import stage_rollout
 SSH_SETUP_COMMANDS = {"build-golden", "finalize-golden", "build-vms"}
 
 
-COMMANDS = {
+PIPELINE = (
     "config-check",
     "generate-hosts",
     "build-golden",
+    "manual-golden",
     "finalize-golden",
     "build-vms",
     "build-rollout-images",
     "stage-rollout",
     "rollout",
+)
+
+COMMANDS = set(PIPELINE) | {
     "reset-golden",
     "reset-finalized-golden",
     "reset-vms",
@@ -110,6 +115,25 @@ def _config_check(cfg: AppConfig) -> int:
     return 0
 
 
+def _print_next_step(command: str, cfg: AppConfig) -> None:
+    if command not in PIPELINE or command == PIPELINE[-1]:
+        return
+    next_step = PIPELINE[PIPELINE.index(command) + 1]
+    if command == "build-golden" and cfg.golden_image.is_file():
+        # build-golden may have skipped an already protected manual golden.
+        next_step = "finalize-golden"
+    if command == "stage-rollout":
+        print("\nNext step (on the Windows teacher PC, from the staged directory):")
+        print(r"  python scripts\mct-vm.py rollout")
+        return
+    context = {
+        "generate-hosts": " (after committing and publishing any changes)",
+        "manual-golden": " (after completing the manual work and shutting down the VM)",
+    }.get(command, "")
+    print(f"\nNext step{context}:")
+    print(f"  ./scripts/mct-vm.py {next_step}")
+
+
 def main(argv: list[str] | None = None) -> int:
     args = sys.argv[1:] if argv is None else argv
     if len(args) != 1 or args[0] not in COMMANDS:
@@ -131,31 +155,25 @@ def main(argv: list[str] | None = None) -> int:
             print(f"Architecture: {cfg.arch}")
             print_run_controls(cfg)
 
-        if command == "config-check":
-            return _config_check(cfg)
-        if command == "generate-hosts":
-            return generate_hosts(cfg)
-        if command == "build-golden":
-            return build_golden(cfg)
-        if command == "finalize-golden":
-            return finalize_golden(cfg)
-        if command == "build-vms":
-            return build_vms(cfg)
-        if command == "build-rollout-images":
-            return build_rollout_images(cfg)
-        if command == "stage-rollout":
-            return stage_rollout(cfg)
-        if command == "rollout":
-            return rollout_images(cfg)
-        if command == "reset-golden":
-            return reset_golden(cfg)
-        if command == "reset-finalized-golden":
-            return reset_finalized_golden(cfg)
-        if command == "reset-vms":
-            return reset_vms(cfg)
-        if command == "reset-rollout-images":
-            return reset_rollout_images(cfg)
-        raise AssertionError(command)
+        handlers = {
+            "config-check": _config_check,
+            "generate-hosts": generate_hosts,
+            "build-golden": build_golden,
+            "manual-golden": manual_golden,
+            "finalize-golden": finalize_golden,
+            "build-vms": build_vms,
+            "build-rollout-images": build_rollout_images,
+            "stage-rollout": stage_rollout,
+            "rollout": rollout_images,
+            "reset-golden": reset_golden,
+            "reset-finalized-golden": reset_finalized_golden,
+            "reset-vms": reset_vms,
+            "reset-rollout-images": reset_rollout_images,
+        }
+        result = handlers[command](cfg)
+        if result == 0 and not cfg.run.dry_run:
+            _print_next_step(command, cfg)
+        return result
 
     except KeyboardInterrupt:
         print("Interrupted.", file=sys.stderr)
