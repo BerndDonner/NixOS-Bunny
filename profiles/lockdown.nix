@@ -37,6 +37,12 @@
     }
   ];
 
+  programs.bash.interactiveShellInit = lib.mkAfter ''
+    if (( EUID == 0 )); then
+      echo "Firewall: systemctl start|stop|status mct-exam-firewall"
+    fi
+  '';
+
   systemd.services.mct-exam-firewall = {
     description = "MCT exam lockdown firewall";
     wants = [ "network-online.target" ];
