@@ -407,8 +407,10 @@ reported per student and summarized with a nonzero exit status.
 
 The lockdown firewall permits DNS/NTP plus only the configured exam services:
 `ai.donner-lab.org:11434` and `${forgejo.host}:443`. The service resolves all
-current IPv4/IPv6 addresses at startup and installs exact address/port rules; a
-failed resolution leaves that endpoint blocked rather than opening the network.
+current IPv4/IPv6 addresses at startup independently of the locally configured
+address families (`getent --no-addrconfig ahosts`). IPv4-mapped IPv6 results
+are normalized to IPv4 before installing exact address/port rules. A failed
+resolution leaves that endpoint blocked rather than opening the network.
 
 ### Shared learning path
 

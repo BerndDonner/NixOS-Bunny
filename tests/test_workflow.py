@@ -161,11 +161,28 @@ class WorkflowTests(unittest.TestCase):
             "nft": '#!/bin/sh\n[ "$*" = "-f -" ] || exit 1\ncat >> "$CAPTURE"\n',
             "sleep": "#!/bin/sh\nexit 0\n",
             "getent": '''#!/bin/sh
-case "$1:$2" in
-  ahostsv4:ai.donner-lab.org) [ "$AI" = yes ] && echo "192.0.2.10 STREAM" ;;
-  ahostsv6:ai.donner-lab.org) [ "$AI" = yes ] && echo "::ffff:192.0.2.10 STREAM" ;;
-  ahostsv4:forgejo.example.invalid) [ "$FORGEJO" = yes ] && echo "192.0.2.20 STREAM" ;;
-  ahostsv6:forgejo.example.invalid) [ "$FORGEJO" = yes ] && echo "2001:db8::20 STREAM" ;;
+[ "$#" -eq 3 ] && [ "$1" = --no-addrconfig ] && [ "$2" = ahosts ] || exit 2
+case "$3" in
+  ai.donner-lab.org)
+    [ "$AI" = yes ] || exit 2
+    if [ "$MAPPED_ONLY" = yes ]; then
+      echo "::ffff:192.0.2.10 STREAM"
+      exit 0
+    fi
+    printf '%s\n' "192.0.2.10 STREAM" "192.0.2.10 DGRAM" \
+      "::ffff:192.0.2.10 STREAM"
+    ;;
+  forgejo.example.invalid)
+    [ "$FORGEJO" = yes ] || exit 2
+    # No plain IPv4 result; also exercise mapped-only answers for both hosts.
+    if [ "$MAPPED_ONLY" = yes ]; then
+      echo "::ffff:192.0.2.20 STREAM"
+      exit 0
+    fi
+    printf '%s\n' "::ffff:192.0.2.20 STREAM" "2001:db8::20 STREAM" \
+      "::ffff:192.0.2.20 RAW" "2001:db8::20 DGRAM"
+    ;;
+  *) exit 2 ;;
 esac
 ''',
         }
@@ -173,15 +190,17 @@ esac
             path = bindir / name
             path.write_text(body)
             path.chmod(0o755)
-        ai_rules = ["ip daddr 192.0.2.10 tcp dport 11434 accept",
-                    "ip6 daddr ::ffff:192.0.2.10 tcp dport 11434 accept"]
+        ai_rules = ["ip daddr 192.0.2.10 tcp dport 11434 accept"]
         forgejo_rules = ["ip daddr 192.0.2.20 tcp dport 443 accept",
                          "ip6 daddr 2001:db8::20 tcp dport 443 accept"]
-        for ai, forgejo in ((True, True), (True, False), (False, True), (False, False)):
-            with self.subTest(ai=ai, forgejo=forgejo):
+        for ai, forgejo, mapped_only in ((True, True, False), (True, False, False),
+                                         (False, True, False), (False, False, False),
+                                         (True, True, True)):
+            with self.subTest(ai=ai, forgejo=forgejo, mapped_only=mapped_only):
                 capture.write_text("")
                 env = dict(os.environ, PATH=f"{bindir}:{os.environ['PATH']}", CAPTURE=str(capture),
-                           AI="yes" if ai else "no", FORGEJO="yes" if forgejo else "no")
+                           AI="yes" if ai else "no", FORGEJO="yes" if forgejo else "no",
+                           MAPPED_ONLY="yes" if mapped_only else "no")
                 result = subprocess.run(["bash", "-s"], input=script, env=env,
                                         capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -194,8 +213,9 @@ esac
                     return [line.strip() for line in rules.splitlines()
                             if "tcp dport 11434" in line or "tcp dport 443" in line]
                 self.assertEqual(endpoints(base), [])
+                expected_forgejo = forgejo_rules[:1] if mapped_only else forgejo_rules
                 self.assertEqual(endpoints(final),
-                                 (ai_rules if ai else []) + (forgejo_rules if forgejo else []))
+                                 (ai_rules if ai else []) + (expected_forgejo if forgejo else []))
 
 
 if __name__ == "__main__":

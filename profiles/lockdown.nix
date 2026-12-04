@@ -50,7 +50,7 @@
     path = with pkgs; [
       coreutils  # timeout, sleep, sort
       gawk       # awk
-      getent     # getent ahostsv4/ahostsv6
+      getent     # getent --no-addrconfig ahosts
       nftables   # nft
       gnused      # sed
     ];
@@ -162,12 +162,20 @@
         local result=""
 
         for attempt in 1 2 3 4 5 6; do
-          result="$({
-            timeout 8s getent ahostsv4 "$host" 2>/dev/null \
-              | awk '$1 ~ /^[0-9]+([.][0-9]+){3}$/ { print "4 " $1 }'
-            timeout 8s getent ahostsv6 "$host" 2>/dev/null \
-              | awk '$1 ~ /:/ { print "6 " $1 }'
-          } | sort -u || true)"
+          # Firewall rules must not depend on which address families are
+          # already configured locally (getaddrinfo's AI_ADDRCONFIG).
+          # Normalize mapped IPv4 addresses before classifying and deduplicating.
+          result="$(timeout 8s getent --no-addrconfig ahosts "$host" 2>/dev/null \
+            | awk '
+                {
+                  address = $1
+                  sub(/^::[fF][fF][fF][fF]:/, "", address)
+                  if (address ~ /^[0-9]+([.][0-9]+){3}$/)
+                    print "4 " address
+                  else if (address ~ /:/)
+                    print "6 " address
+                }
+              ' | sort -u)" || result=""
 
           if [ -n "$result" ]; then
             printf '%s\n' "$result"
