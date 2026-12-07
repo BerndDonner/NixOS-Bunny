@@ -6,8 +6,14 @@ import subprocess
 from pathlib import Path
 
 
+def is_encrypted_assignment(path: Path) -> bool:
+    return path.name.endswith('.sops.csv')
+
+
 def assignment_text(path: Path) -> str:
-    if path.suffix != '.sops':
+    if not is_encrypted_assignment(path):
+        if path.suffix != '.csv':
+            raise ValueError(f'Expected a .sops.csv or staged .csv assignment file: {path}')
         # The Windows rollout medium has plaintext CSVs and no age key.
         return path.read_text(encoding='utf-8-sig')
     if not path.is_file():
@@ -25,7 +31,7 @@ def assignment_text(path: Path) -> str:
 
 def edit_assignments(cfg) -> int:
     path = cfg.assignments_file
-    if path.suffix != '.sops' or not path.is_file():
+    if not is_encrypted_assignment(path) or not path.is_file():
         raise ValueError(f'Edit the encrypted preparation-host assignments first: {path}. See doc/README_assignments.md.')
     env = os.environ.copy()
     if not env.get('SOPS_EDITOR'):

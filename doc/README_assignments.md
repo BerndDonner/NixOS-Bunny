@@ -1,10 +1,13 @@
 # Assignment documents
 
 On the NixOS preparation host the authoritative files are
-`scripts/config/rollout-bunny.csv.sops` and `rollout-sharky.csv.sops`.
+`scripts/config/rollout-bunny.sops.csv` and `rollout-sharky.sops.csv`.
 Enter `nix develop ./scripts` and run `./scripts/mct-vm.py edit-assignments`
 for the active workflow mode. SOPS uses `SOPS_EDITOR`, then `VISUAL`, then
 `EDITOR`, then its own fallback. Close the editor to save encrypted changes.
+The `.sops.csv` suffix keeps CSV syntax highlighting in editors when SOPS
+creates its temporary plaintext edit file. Explicit binary SOPS input/output
+is used; the encrypted document itself is not CSV.
 No automatic shell exit hook or separate plaintext working copy is used.
 Commit the encrypted change before building. `check-config` validates both
 lists, including matching IDs. The exact CSV header is
@@ -25,7 +28,7 @@ DevShell, encrypt with both existing public age recipients in `.sops.yaml`:
 # Replace /private/path with the location of your reviewed plaintext CSVs.
 # Write to a temporary output; do not overwrite existing encrypted files.
 for mode in bunny sharky; do
-    dest="scripts/config/rollout-$mode.csv.sops"
+    dest="scripts/config/rollout-$mode.sops.csv"
     test ! -e "$dest" || { echo "Already exists: $dest"; break; }
     tmp=$(mktemp) || break
     if sops encrypt --input-type binary --output-type binary \

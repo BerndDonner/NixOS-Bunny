@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Optional, Dict
 
 from .artifacts import image_artifacts, read_checksum_sidecar, sha256_file
+from .assignments import is_encrypted_assignment
 from .config import AppConfig, SCRIPTS_ROOT
 from .csv_model import CsvRow, read_rollout_csv
 from .selection import select_rows
@@ -612,7 +613,7 @@ def rollout_images(cfg: AppConfig) -> int:
     )
 
     csv_path = str(cfg.assignments_file)
-    if cfg.assignments_file.suffix == ".sops":
+    if is_encrypted_assignment(cfg.assignments_file):
         raise ValueError("Run rollout from the staged Windows SSD, not encrypted preparation-host assignments")
     src_dir = str(cfg.rollout_prepared_images_dir)
     tools_dir = str(SCRIPTS_ROOT / "tools")

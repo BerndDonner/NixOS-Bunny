@@ -92,7 +92,7 @@ learning_path = "repos/MCT-Lernpfad"
 # SOPS-encrypted assignment paths on the preparation host. stage-rollout writes
 # plaintext CSVs and adjusts these paths on the private SSD. IDs are two digits.
 host_prefix = "bunny"
-assignments = "rollout-bunny.csv.sops"
+assignments = "rollout-bunny.sops.csv"
 source = "repos/MCT_{course}"
 student_origin = "https://forgejo.meisterk.de/Microcontrollertechnik/{repo}.git"
 
@@ -103,7 +103,7 @@ exam_owner = "donner"
 
 [lockdown]
 host_prefix = "sharky"
-assignments = "rollout-sharky.csv.sops"
+assignments = "rollout-sharky.sops.csv"
 # Local exam source per course. Commit all intended refs before building.
 source = "repos/MCT_AP26"
 

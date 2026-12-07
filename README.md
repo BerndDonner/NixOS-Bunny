@@ -523,7 +523,7 @@ sudo systemctl restart mct-bootstrap-nixos-bunny.service
 - `scripts/mct_vm/stage.py` — verified self-contained rollout-SSD staging
 - `scripts/mct-vm.py` — single entry point for image preparation and rollout
 - `scripts/flake.nix` — separate development shell for the management tools
-- `scripts/config/rollout-bunny.csv.sops`, `scripts/config/rollout-sharky.csv.sops` — encrypted assignment inputs
+- `scripts/config/rollout-bunny.sops.csv`, `scripts/config/rollout-sharky.sops.csv` — encrypted assignment inputs
 
 ## Tests
 

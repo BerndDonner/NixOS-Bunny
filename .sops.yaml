@@ -1,7 +1,7 @@
 # Existing public age recipients from NixOS-Config (kitty and tracy).
 # Never put the corresponding private keys in this repository or on the SSD.
 creation_rules:
-  - path_regex: (^|/)scripts/config/rollout-(bunny|sharky)\.csv\.sops$
+  - path_regex: (^|/)scripts/config/rollout-(bunny|sharky)\.sops\.csv$
     age:
       - age1dkuzy6x4sqfw3mn43vzjvsd5ynf0l82mshaaznearj9apn7frs4su5f6d6
       - age19v0jhupchtpjg2v36aqg7nnr7kej60npsdx84t7s2p6c3urtgqjqefdeuq

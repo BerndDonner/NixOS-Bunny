@@ -257,7 +257,7 @@ def _prepare_staged_config(config_path: Path) -> None:
 
     # On Windows the staged configuration refers to plaintext CSVs. No SOPS
     # binary or key is needed. The preparation-host config is unchanged.
-    text, count = re.subn(r'(?m)^assignments\s*=\s*"rollout-(bunny|sharky)\.csv\.sops"\s*$',
+    text, count = re.subn(r'(?m)^assignments\s*=\s*"rollout-(bunny|sharky)\.sops\.csv"\s*$',
                          r'assignments = "rollout-\1.csv"', text)
     if count != 2:
         raise RuntimeError("Expected two canonical encrypted assignment paths in staged config")
