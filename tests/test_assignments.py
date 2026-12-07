@@ -66,8 +66,7 @@ class AssignmentTests(unittest.TestCase):
             self.assertIn('assignments = "rollout-bunny.csv"', file.read_text())
             self.assertIn('assignments = "rollout-sharky.csv"', file.read_text())
             self.assertNotIn('.csv.sops"', file.read_text())
-            ignored = stage._repo_ignore('', ['hosts', 'rollout-bunny.csv.sops', '.sops.yaml', 'rollout-bunny.csv', 'scripts'])
-            self.assertEqual(ignored, {'hosts','rollout-bunny.csv.sops','.sops.yaml','rollout-bunny.csv'})
+
 
 
 if __name__ == '__main__':

@@ -55,22 +55,65 @@ def _validate_destination(destination: Path) -> None:
         )
 
 
-def _repo_ignore(_directory: str, names: list[str]) -> set[str]:
-    ignored: set[str] = set()
-    always = {
-        ".git",
-        "logs",
-        ".mct-vm",
-        "result",
-        "__pycache__",
-        "images",
-        "private",
-        "repos",
-    }
-    for name in names:
-        if (name in always or name.endswith((".pyc", ".sops")) or name in {".sops.yaml", "hosts", "rollout-bunny.csv", "rollout-sharky.csv"}):
-            ignored.add(name)
-    return ignored
+# The Windows entry point imports the complete mct_vm package. List its
+# modules explicitly, rather than copying the development working tree.
+DEPLOYMENT_FILES = (
+    "scripts/mct-vm.py",
+    "scripts/cleanup-legacy.py",
+    "scripts/config/config.toml",
+    "scripts/tools/zstd.exe",
+    "doc/README_rollout.md",
+    "doc/README_cleanup_legacy.md",
+    *(f"scripts/mct_vm/{name}" for name in (
+        "__init__.py", "artifacts.py", "assignments.py", "cli.py", "config.py",
+        "csv_model.py", "golden.py", "images.py", "learning_path.py",
+        "manual_golden.py", "private_devices.py", "reset.py", "rollout.py",
+        "runtime.py", "selection.py", "stage.py", "vm_build.py",
+        "windows_acl.py", "windows_acl.ps1", "windows_security.cs", "windows_task.ps1",
+    )),
+)
+_STAGED_DIRS = {"scripts", "doc", "images", "private", "logs"}
+_STAMP = "ROLLOUT-STAGED.txt"
+_IMAGE_NAME = re.compile(r"[a-z][a-z0-9-]*[0-9]{2}(?:-lockdown)?\.(?:vmdk|qcow2)\.zst(?:\.sha256)?")
+
+
+def _validate_medium_layout(destination: Path) -> None:
+    if not destination.exists():
+        return
+    for entry in destination.iterdir():
+        if entry.is_symlink() or not (
+            (entry.name in _STAGED_DIRS and entry.is_dir())
+            or (entry.name == _STAMP and entry.is_file())
+        ):
+            raise ValueError(f"Unexpected staging entry: {entry}. Use a clean dedicated staging directory.")
+    image_dir = destination / "images"
+    if image_dir.exists():
+        for entry in image_dir.iterdir():
+            if entry.is_symlink() or not entry.is_file() or not _IMAGE_NAME.fullmatch(entry.name):
+                raise ValueError(f"Unexpected image entry: {entry}. Use a clean dedicated staging directory.")
+
+
+def _deployment_sources() -> list[tuple[Path, Path]]:
+    sources = []
+    for name in DEPLOYMENT_FILES:
+        relative = Path(name)
+        source = REPO_ROOT / relative
+        if not source.is_file() or source.is_symlink() or not _is_within(source.resolve(), REPO_ROOT.resolve()):
+            raise ValueError(f"Missing or unsafe deployment file: {source}")
+        sources.append((source, relative))
+    return sources
+
+
+def _copy_deployment_files(destination: Path, sources: list[tuple[Path, Path]]) -> None:
+    # Replace managed directories, never merge old modules or docs into them.
+    for name in ("scripts", "doc"):
+        directory = destination / name
+        if directory.exists():
+            shutil.rmtree(directory)
+    for source, relative in sources:
+        target = destination / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, target)
 
 
 def _artifact_dir(cfg: AppConfig, arch: str) -> Path:
@@ -157,6 +200,11 @@ def _prepare_staged_config(config_path: Path) -> None:
         raise RuntimeError(
             f"Expected exactly one staging_dir setting in staged config, found {count}: {config_path}"
         )
+
+    text, count = re.subn(r'(?m)^prepared_images_dir\s*=.*$',
+                         'prepared_images_dir = "images"', text)
+    if count != 1:
+        raise RuntimeError("Expected exactly one prepared_images_dir setting in staged config")
 
     # The root of the SSD is the Windows school rollout. It must always use the
     # amd64 lineage even if stage-rollout was invoked while the build config was
@@ -306,6 +354,8 @@ def stage_rollout(cfg: AppConfig) -> int:
 
     destination = cfg.rollout_staging_dir
     _validate_destination(destination)
+    _validate_medium_layout(destination)
+    sources = _deployment_sources()
 
     zstd_source = SCRIPTS_ROOT / "tools" / "zstd.exe"
     if not zstd_source.is_file():
@@ -340,36 +390,15 @@ def stage_rollout(cfg: AppConfig) -> int:
                 f"Would stage private {item.device.profile}: "
                 f"{item.arch}/{item.image.name} (sha256={item.sha256})"
             )
-        print(f"Would copy repository tooling to {destination}")
+        print(f"Would copy {len(sources)} deployment files to {destination}")
         print(f"Would include {zstd_source} as {destination / 'scripts' / 'tools' / 'zstd.exe'}")
         return 0
 
     destination.mkdir(parents=True, exist_ok=True)
-    stamp = destination / "ROLLOUT-STAGED.txt"
+    stamp = destination / _STAMP
     stamp.unlink(missing_ok=True)
 
-    # Python code must never be merged with an older staged version: a module
-    # removed or renamed in the repository must disappear from the SSD too.
-    staged_scripts = destination / "scripts"
-    if staged_scripts.exists():
-        shutil.rmtree(staged_scripts)
-
-    # Remove the obsolete pre-refactor root-level tools directory from an
-    # older staged medium, if present. Runtime tools now live under scripts/tools.
-    staged_tools = destination / "tools"
-    if staged_tools.exists():
-        shutil.rmtree(staged_tools)
-
-    # Copy the complete repository/tooling layout, but never runtime state or
-    # source-control internals. This makes the SSD independently runnable on a
-    # Windows teacher PC with only Python and the standard Windows tools.
-    shutil.copytree(
-        REPO_ROOT,
-        destination,
-        dirs_exist_ok=True,
-        ignore=_repo_ignore,
-        copy_function=shutil.copy2,
-    )
+    _copy_deployment_files(destination, sources)
     staged_config = destination / "scripts" / "config"
     _prepare_staged_config(staged_config / "config.toml")
     for doc, family in ((classroom_doc, "bunny"), (lockdown_doc, "sharky")):
@@ -381,7 +410,7 @@ def stage_rollout(cfg: AppConfig) -> int:
     # The staging directory holds exactly one selected deployment set.
     # Remove generated image files for any prior host prefix.
     for stale in image_dir.iterdir():
-        if stale.is_file() and re.fullmatch(r"[a-z][a-z0-9-]*[0-9]{2}(?:-lockdown)?\.(?:vmdk|qcow2)\.zst(?:\.sha256)?", stale.name):
+        if stale.is_file() and _IMAGE_NAME.fullmatch(stale.name):
             stale.unlink()
 
     for index, item in enumerate(school_images, start=1):

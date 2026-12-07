@@ -112,7 +112,7 @@ source = "repos/MCT_AP26"
 prepared_images_dir = "images"
 
 # Dedicated directory on the mounted rollout SSD. stage-rollout replaces its
-# generated image set and copies the tooling, but excludes private repos/. The
+# generated image set and copies only deployment files. The
 # root images/ directory remains the amd64 school rollout; private/ is a fully
 # self-contained copy of all private-device artifacts across amd64 and arm64.
 staging_dir = "/run/media/bernd/Extreme SSD/rollout_I3A_SA1"

@@ -473,8 +473,8 @@ For classroom mode it also creates a fully self-contained `private/` area from
 QCOW2.ZST and Apple-Silicon macOS uses ARM64 VMDK.ZST. Duplicate VMDKs between
 the school and private areas are intentional. Student `INFO.txt` files point to
 the correct image. `vms_include` / `vms_exclude` are deliberately ignored while
-staging so a pilot filter cannot silently produce an incomplete medium. Private
-`repos/` content is explicitly excluded. `rollout` itself remains amd64 Windows
+staging so a pilot filter cannot silently produce an incomplete medium. Only deployment files are copied; unexpected entries in the staging root or
+image directory are rejected. Use a clean dedicated directory. `rollout` itself remains amd64 Windows
 school deployment only.
 
 On the Windows teacher PC:

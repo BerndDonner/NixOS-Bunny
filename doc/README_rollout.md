@@ -64,9 +64,11 @@ with the required amd64/arm64 artifacts.
 ./scripts/mct-vm.py stage-rollout
 ```
 
-The staged directory is self-contained for Windows rollout and includes the
-repository/tooling, root `images/`, `scripts/tools/zstd.exe`, and both decrypted
-rollout CSVs. In classroom mode it also contains `private/manifest.csv`,
+The staged directory contains only the explicitly listed deployment tooling,
+rollout/cleanup documentation, root `images/`, `scripts/tools/zstd.exe`, and
+both decrypted rollout CSVs. Use a clean dedicated directory; unexpected old
+root/image entries are rejected, not removed automatically. The managed
+`doc/`, `scripts/`, `images/` and `private/` contents are replaced; `logs/` is kept. In classroom mode it also contains `private/manifest.csv`,
 `private/images/{amd64,arm64}/` and one `students/<forgejo>-<bunnyXX>/INFO.txt`
 folder per student with private devices. Private/local repositories under
 `repos/` are explicitly excluded.
