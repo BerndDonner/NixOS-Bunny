@@ -24,6 +24,7 @@ from .artifacts import image_artifacts, read_checksum_sidecar, sha256_file
 from .config import AppConfig, SCRIPTS_ROOT
 from .csv_model import CsvRow, read_rollout_csv, require_fields
 from .selection import select_rows
+from .stage import validate_staged_medium
 from .windows_acl import Layout, validate_account, validate_root
 
 _HEX64_RE = re.compile(r"^[0-9A-Fa-f]{64}$")
@@ -643,6 +644,7 @@ def rollout_images(cfg: AppConfig) -> int:
     try:
         doc = read_rollout_csv(cfg.assignments_file, host_prefix=cfg.host_prefix)
         active_rows = doc.active_rows()
+        validate_staged_medium(cfg, active_rows)
         rollout_rows = select_rows(
             active_rows,
             include=cfg.run.rollout_include,

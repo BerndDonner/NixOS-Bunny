@@ -86,8 +86,12 @@ Requirements are Python 3.11+ and the standard Windows tools used by rollout
 python scripts\mct-vm.py rollout
 ```
 
-Before contacting any classroom PC, rollout verifies all selected local image +
-sidecar pairs. A PC that fails the reachability check is an error.
+Before contacting any classroom PC, rollout requires `ROLLOUT-STAGED.txt`
+with matching mode, architecture and active image count, and the complete
+active school image/sidecar set. A partial or interrupted stage is rejected,
+including in emergency and dry-run modes. Selected sidecars are parsed before
+deployment; the normal remote checksum verification is unchanged. A PC that
+fails the reachability check is an error.
 
 For a test run set `run.dry_run = true`. `run.rollout_include` and
 `run.rollout_exclude` select target rows. To ignore an existing remote SHA

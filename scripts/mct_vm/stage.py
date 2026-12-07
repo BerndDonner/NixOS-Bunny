@@ -116,6 +116,39 @@ def _copy_deployment_files(destination: Path, sources: list[tuple[Path, Path]]) 
         shutil.copy2(source, target)
 
 
+def validate_staged_medium(cfg: AppConfig, active_rows: list[CsvRow]) -> None:
+    """Require a completed stage and the complete active school image set."""
+    stamp = REPO_ROOT / _STAMP
+    hint = "Run stage-rollout again on the preparation host."
+    if not stamp.is_file() or stamp.is_symlink():
+        raise ValueError(f"Missing rollout completion marker: {stamp}. {hint}")
+    lines = stamp.read_text(encoding="utf-8").splitlines()
+    if not lines or lines[0] != "NixOS-Bunny rollout medium":
+        raise ValueError(f"Invalid rollout completion marker: {stamp}. {hint}")
+    fields = {}
+    for line in lines[1:]:
+        if not line:
+            continue
+        key, sep, value = line.partition("=")
+        if not sep or not key or key in fields:
+            raise ValueError(f"Invalid rollout completion marker: {stamp}. {hint}")
+        fields[key] = value
+    expected = {"mode": cfg.mode, "school_arch": "amd64", "school_images": str(len(active_rows))}
+    if not active_rows or any(fields.get(key) != value for key, value in expected.items()):
+        raise ValueError(f"Rollout completion marker does not match the active school set: {stamp}. {hint}")
+    image_dir = REPO_ROOT / "images"
+    if cfg.rollout_prepared_images_dir != image_dir or not image_dir.is_dir() or image_dir.is_symlink():
+        raise ValueError(f"Expected the staged school image directory: {image_dir}. {hint}")
+    wanted = {name for row in active_rows for name in (
+        image_artifacts(row.vm).compressed_name, image_artifacts(row.vm).checksum_name,
+    )}
+    entries = list(image_dir.iterdir())
+    if {entry.name for entry in entries} != wanted or any(
+        not entry.is_file() or entry.is_symlink() for entry in entries
+    ):
+        raise ValueError(f"Incomplete or unexpected staged school image set: {image_dir}. {hint}")
+
+
 def _artifact_dir(cfg: AppConfig, arch: str) -> Path:
     return cfg.vm_images_root / arch / cfg.golden_image.stem
 
