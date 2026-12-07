@@ -11,36 +11,18 @@ pre-commit policy and VS Code course protection.
 
 ## Git identity model
 
-The assignment CSVs configured under `[classroom]` and `[lockdown]` contain
-the human identity, technical Forgejo login and course:
+The assignment CSVs supply `full_name` and `email` for a local Git identity
+file (`~/.config/mct/identity.gitconfig`). Home Manager includes that file at
+Git runtime; it never reads the personal values during Nix evaluation.
+Classroom provisioning calls `_config/setup.sh --student <forgejo>` to set
+`mct.student` in the course repository's `.git/config`. The Forgejo login,
+student branch and student folder share that technical key. `course` selects
+the source repository on the build host; it is not a Git setting in the VM.
+Lockdown repositories need only the ordinary Git author identity.
 
-```text
-full_name -> Git user.name
-email     -> Git user.email
-forgejo   -> Git mct.student
-course    -> Git mct.course
-```
-
-For a student `huber` this later gives:
-
-```text
-user.name   = Anton Huber
-user.email  = ...
-mct.student = huber
-```
-
-`mct.student` is the common technical key used by every generated MCT course
-repository for:
-
-```text
-Forgejo login == student branch == student folder
-```
-
-`mct.course` records which class repository belongs to the VM (`I3A` or `E3A`).
-The generic host `golden` uses `mct.course = UNCONFIGURED` and
-`mct.student = donner`. Host definitions in `hosts/generated/classroom/`
-and `hosts/generated/lockdown/` are generated from their respective CSVs.
-Run `generate-hosts` after changing either assignment file. The generated definitions are not edited manually.
+The flake exposes generic `golden`, classroom and lockdown configurations for
+the configured prefixes and IDs 00–99. No per-student host files are generated.
+`sudo nixos-rebuild switch` continues to select the current hostname.
 
 ## Safe Git defaults
 
@@ -152,7 +134,6 @@ temporary selections and operational documentation live in
 
 ```bash
 ./scripts/mct-vm.py config-check
-./scripts/mct-vm.py generate-hosts
 ./scripts/mct-vm.py build-golden
 ./scripts/mct-vm.py manual-golden
 ./scripts/mct-vm.py finalize-golden
@@ -219,11 +200,6 @@ A normal build command skips an already complete final output. To deliberately
 start that stage again, run the corresponding `reset-*` command first. Stale
 `.building`/`.finalizing` artifacts are disposable and are recreated from their
 protected source.
-
-### Host identity generation
-
-Run `./scripts/mct-vm.py generate-hosts` to update both generated host
-directories, regardless of the active mode or architecture.
 
 ### Build and manually prepare the golden image
 

@@ -22,13 +22,13 @@ class ProvisioningTests(unittest.TestCase):
         self.home.mkdir()
         self.env = dict(os.environ, HOME=str(self.home),
                         GIT_CONFIG_GLOBAL=str(self.home / ".gitconfig"), GIT_CONFIG_NOSYSTEM="1")
-        for key, value in (("user.name", "Test Student"), ("user.email", "test@example.invalid"),
-                           ("mct.student", "student"), ("mct.course", "I3A")):
+        for key, value in (("user.name", "Test Student"), ("user.email", "test@example.invalid")):
             self.git("config", "--global", key, value)
         self.source = self.root / "source"
         self.git("init", "-b", "master", self.source)
         (self.source / "README.md").write_text("base\n")
         self.commit("base")
+        self.git("config", "--global", "include.path", str(self.home / ".config/mct/identity.gitconfig"))
         self.remote = self.root / "remote.git"
         self.git("init", "--bare", self.remote)
 
@@ -43,13 +43,17 @@ class ProvisioningTests(unittest.TestCase):
 
     def setup_script(self):
         (self.source / "_config").mkdir()
-        (self.source / "_config/setup.sh").write_text('printf "%s\\n" "$(git branch --show-current)" > "$HOME/setup-ran"\n')
+        (self.source / "_config/setup.sh").write_text('if [[ "$1" == --student ]]; then git config --local mct.student "$2"; fi\nprintf "%s\\n" "$(git branch --show-current)" > "$HOME/setup-ran"\n')
         self.commit("setup")
 
     def provision(self, mode, branch, *, success=True):
         bundle = self.root / "repo.bundle"
         self.git("-C", self.source, "bundle", "create", bundle, "--all")
         name = "MCT_I3A" if mode == "classroom" else "SA1_I3A"
+        # Build fixtures need an author, but the provisioned guest must get
+        # its author exclusively from the runtime include.
+        for key in ("user.name", "user.email"):
+            subprocess.run(["git", "config", "--global", "--unset-all", key], env=self.env, check=False)
         result = subprocess.run(
             ["bash", "-s", "--", mode, name, branch, "I3A", "student", "Test Student",
              "test@example.invalid", str(bundle), str(self.remote)],
@@ -58,6 +62,11 @@ class ProvisioningTests(unittest.TestCase):
         if success:
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertFalse(bundle.exists())
+            self.assertEqual(self.git("config", "--global", "--includes", "--get", "user.name"), "Test Student")
+            self.assertEqual(self.git("config", "--global", "--includes", "--get", "user.email"), "test@example.invalid")
+            self.assertEqual((self.home / ".config/mct/identity.gitconfig").stat().st_mode & 0o777, 0o600)
+            if mode == "classroom":
+                self.assertEqual(self.git("-C", self.home / name, "config", "--local", "--get", "mct.student"), "student")
             self.assertEqual(json.loads((self.home / "MCT.code-workspace").read_text()),
                              {"folders": [{"path": name}]})
         else:

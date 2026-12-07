@@ -78,7 +78,7 @@ class PipelineTests(unittest.TestCase):
                                    golden_image=Path(temporary.name) / "golden.qcow2",
                                    preparation_host_key=None, provisioning_public_key=None)
         self.handlers = {name: Mock(return_value=0) for name in (
-            "_config_check", "generate_hosts", "build_golden", "manual_golden", "finalize_golden",
+            "_config_check", "build_golden", "manual_golden", "finalize_golden",
             "build_vms", "build_rollout_images", "stage_rollout", "rollout_images",
             "reset_golden", "reset_finalized_golden", "reset_vms", "reset_rollout_images")}
 
@@ -92,7 +92,7 @@ class PipelineTests(unittest.TestCase):
 
     def test_next_steps(self):
         expected = {
-            "config-check": "generate-hosts", "generate-hosts": "build-golden",
+            "config-check": "build-golden",
             "build-golden": "manual-golden", "manual-golden": "finalize-golden",
             "finalize-golden": "build-vms", "build-vms": "build-rollout-images",
             "build-rollout-images": "stage-rollout",

@@ -10,3 +10,5 @@ logs/
 
 # Private/local course and exam repositories (independent Git repos)
 /repos/
+
+/hosts/generated/

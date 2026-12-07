@@ -158,13 +158,6 @@ class AppConfig:
         return self.vm_images_dir / self.golden_image.stem
 
     @property
-    def generated_hosts_dir(self) -> Path:
-        return REPO_ROOT / "hosts" / "generated"
-
-    def host_file(self, vm: str) -> Path:
-        return self.generated_hosts_dir / self.mode / f"{vm}.nix"
-
-    @property
     def provisioning_public_key(self) -> Path:
         return REPO_ROOT / "assets" / "ssh" / "mct-vm-setup.pub"
 

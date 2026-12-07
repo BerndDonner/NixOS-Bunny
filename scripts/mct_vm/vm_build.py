@@ -10,8 +10,8 @@ from datetime import datetime
 from pathlib import Path
 
 from .artifacts import image_artifacts
-from .config import AppConfig, CONFIG_PATH, REPO_ROOT
-from .csv_model import CsvRow, require_fields
+from .config import AppConfig, REPO_ROOT
+from .csv_model import CsvRow, require_fields, validate_identities
 from .golden import require_clean_published_source
 from .private_devices import active_build_rows
 from . import learning_path
@@ -127,14 +127,21 @@ repo_dir="$HOME/$repo"
 fail() { echo "ERROR: $*" >&2; exit 1; }
 expect_config() {
     local key=$1 expected=$2 actual
-    actual=$(git config --global --get "$key" 2>/dev/null || true)
+    actual=$(git config --global --includes --get "$key" 2>/dev/null || true)
     [[ "$actual" == "$expected" ]] || fail "$key: expected '$expected', got '${actual:-<unset>}'"
 }
 
+# Only Git reads this file; it is not a Nix expression or Home Manager source.
+umask 077
+mkdir -p "$HOME/.config/mct"
+identity=$(mktemp "$HOME/.config/mct/identity.XXXXXX")
+trap 'rm -f -- "$identity"' EXIT
+git config --file "$identity" user.name "$full_name"
+git config --file "$identity" user.email "$email"
+mv -f -- "$identity" "$HOME/.config/mct/identity.gitconfig"
+trap - EXIT
 expect_config user.name "$full_name"
 expect_config user.email "$email"
-expect_config mct.student "$student"
-expect_config mct.course "$course"
 [[ "$mode" == classroom || "$mode" == lockdown ]] || fail "unknown mode: $mode"
 [[ "$repo" != . && "$repo" != .. && "$repo" != */* && -n "$repo" ]] || fail "invalid repository name"
 [[ -f "$bundle_path" ]] || fail "Git bundle is missing: $bundle_path"
@@ -179,7 +186,10 @@ if [[ "$mode" == classroom ]]; then
     fi
     [[ ! -e arduino-cli.yaml ]] || fail "obsolete arduino-cli.yaml is still present in the course repository"
 fi
-if [[ -f _config/setup.sh ]]; then
+if [[ "$mode" == classroom ]]; then
+    bash _config/setup.sh --student "$student"
+    [[ "$(git config --local --get mct.student)" == "$student" ]] || fail "wrong repository-local student identity"
+elif [[ -f _config/setup.sh ]]; then
     bash _config/setup.sh
 fi
 
@@ -221,6 +231,7 @@ jq -e --arg repo "$repo" '.folders == [{"path": $repo}] and ((keys | sort) == ["
     "$HOME/MCT.code-workspace" >/dev/null || fail "wrong MCT.code-workspace"
 
 if [[ "$mode" == classroom ]]; then
+    [[ "$(git config --local --get mct.student)" == "$student" ]] || fail "wrong repository-local student identity"
     [[ "$(git config --local --get core.hooksPath 2>/dev/null || true)" == "_config/hooks" ]] || fail "course hooks are not active"
     git config --local --get-all include.path | grep -Fxq '../_config/gitconfig' || fail "course gitconfig include is missing"
     [[ -f .vscode/settings.json && -f .vscode/launch.json ]] || fail "VS Code course settings are missing"
@@ -257,7 +268,7 @@ expected_hostname=$2
 fail() { echo "ERROR: $*" >&2; exit 1; }
 
 echo "Switching to final lockdown generation: $target"
-nixos-rebuild switch --flake "path:/home/student/NixOS-Bunny#$target"
+nixos-rebuild switch --flake "/home/student/NixOS-Bunny#$target"
 
 # Keep only the current system generation so the bootloader cannot be used to
 # select an older classroom generation without the exam firewall.
@@ -406,6 +417,7 @@ def _final_pair_state(disk: Path, vars_file: Path) -> str:
 
 
 def build_vms(cfg: AppConfig) -> int:
+    validate_identities(cfg)
     rows = active_build_rows(cfg)
     if not rows:
         source = cfg.build_selection_file
@@ -420,11 +432,6 @@ def build_vms(cfg: AppConfig) -> int:
 
     for row in rows:
         require_fields(row, ["vm", "course", "forgejo", "full_name", "email"], command="build-vms")
-        host_file = cfg.host_file(row.vm)
-        if not host_file.is_file():
-            raise FileNotFoundError(
-                f"Missing reviewed host file for {row.vm}: {host_file}. Run generate-hosts if the assignments changed."
-            )
 
     print(f"Build VMs from finalized golden ({cfg.mode})")
     print(f"  source: {cfg.golden_finalized_image}")
@@ -524,29 +531,11 @@ def build_vms(cfg: AppConfig) -> int:
                     log_path=vm_log,
                     input_text=_sync_configuration_script(),
                 )
-                local_host_file = cfg.host_file(vm)
-                guest_root = "/home/student/NixOS-Bunny"
-                guest_host_dir = f"{guest_root}/hosts/generated/{cfg.mode}"
-                guest_host_file = f"{guest_host_dir}/{vm}.nix"
-                print(f"[{vm}] syncing current configuration and host identity...")
-                _run_logged(
-                    [*ssh_base(cfg.preparation_host_key), f"mkdir -p {shlex.quote(guest_host_dir)} && cat > {shlex.quote(guest_host_file)}"],
-                    log_path=vm_log,
-                    input_text=local_host_file.read_text(encoding="utf-8"),
-                    echo=False,
-                )
-                _run_logged(
-                    [*ssh_base(cfg.preparation_host_key), f"cat > {guest_root}/scripts/config/config.toml"],
-                    log_path=vm_log,
-                    input_text=CONFIG_PATH.read_text(encoding="utf-8"),
-                    echo=False,
-                )
-
                 # The prepare configuration has the final hostname but no exam firewall.
                 target = vm if cfg.mode == "classroom" else f"{vm}-prepare"
                 print(f"[{vm}] nixos-rebuild -> .#{target}")
                 _run_logged(
-                    [*ssh_base(cfg.preparation_host_key), f"sudo nixos-rebuild switch --flake path:/home/student/NixOS-Bunny#{shlex.quote(target)}"],
+                    [*ssh_base(cfg.preparation_host_key), f"sudo nixos-rebuild switch --flake /home/student/NixOS-Bunny#{shlex.quote(target)}"],
                     log_path=vm_log,
                 )
                 print(f"[{vm}] rebooting into host-specific generation...")

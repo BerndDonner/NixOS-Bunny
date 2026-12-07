@@ -5,6 +5,9 @@
     enable = true;
     package = pkgs.gitFull.override { withLibsecret = true; };
 
+    # Git reads the local identity at runtime; Home Manager never reads its contents.
+    includes = [ { path = "${config.home.homeDirectory}/.config/mct/identity.gitconfig"; } ];
+
     settings = {
       credential.helper = "libsecret";
       core.askPass = "";

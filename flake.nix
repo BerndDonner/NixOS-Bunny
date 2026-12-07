@@ -17,8 +17,6 @@
       armSystem = "aarch64-linux";
       lib = nixpkgs.lib;
 
-      username = "student";
-
       toolConfig = builtins.fromTOML (builtins.readFile ./scripts/config/config.toml);
       imageDiskSizeGiB = toolConfig.images.disk_size_gib;
       forgejoHost = toolConfig.forgejo.host;
@@ -29,22 +27,13 @@
         else if targetArch == "arm64" then armSystem
         else throw "Unsupported [workflow].arch in scripts/config/config.toml: ${targetArch}";
 
-      hostFiles = mode:
-        let
-          dir = ./hosts/generated + ("/" + mode);
-          prefix = toolConfig.${mode}.host_prefix;
-          names = if builtins.pathExists dir then builtins.attrNames (builtins.readDir dir) else [];
-        in map (name: {
-          host = lib.removeSuffix ".nix" name;
-          file = dir + ("/" + name);
-        }) (lib.filter
-          (name: lib.hasPrefix prefix name && builtins.match "[a-z][a-z0-9-]*[0-9][0-9]\\.nix" name != null
-            && builtins.stringLength (lib.removeSuffix ".nix" name) == builtins.stringLength prefix + 2)
-          names);
+      # Host names are pure functions of the configured prefix and two-digit
+      # ID. No student identity is part of the flake or Nix store.
+      hostNames = mode: builtins.genList (n:
+        toolConfig.${mode}.host_prefix + (if n < 10 then "0" else "") + toString n
+      ) 100;
 
-      mkHost = { host, hostFile, lockdown ? false }:
-        let h = import hostFile;
-        in nixpkgs.lib.nixosSystem {
+      mkHost = { host, lockdown ? false }: nixpkgs.lib.nixosSystem {
           system = targetSystem;
           specialArgs = {
             inherit lockdown forgejoHost nixosBunnyBootstrapRepo;
@@ -66,39 +55,21 @@
             ./profiles/lockdown.nix
           ]
           ++ [
-            # Host-specific settings (Nix-managed, reproducible)
-            ({ ... }: {
-              networking.hostName = host;
-
-              home-manager.users.${username}.programs.git = {
-                settings.user.name = h.gitName;
-                settings.user.email = h.gitEmail;
-                # forgejo is the technical course identity used by every MCT course repository:
-                # mct.student == Forgejo login == student branch == student folder.
-                settings.mct.student = h.forgejo;
-                settings.mct.course = h.course;
-              };
-            })
+            ({ ... }: { networking.hostName = host; })
           ];
         };
 
-      classroomConfs = builtins.listToAttrs (map ({ host, file }: {
+      classroomConfs = builtins.listToAttrs (map (host: {
         name = host;
-        value = mkHost { inherit host; hostFile = file; };
-      }) (hostFiles "classroom"));
+        value = mkHost { inherit host; };
+      }) (hostNames "classroom"));
 
-      lockdownConfs = builtins.listToAttrs (lib.concatMap ({ host, file }: [
-        {
-          name = host;
-          value = mkHost { inherit host; hostFile = file; lockdown = true; };
-        }
-        {
-          name = host + "-prepare";
-          value = mkHost { inherit host; hostFile = file; };
-        }
-      ]) (hostFiles "lockdown"));
+      lockdownConfs = builtins.listToAttrs (lib.concatMap (host: [
+        { name = host; value = mkHost { inherit host; lockdown = true; }; }
+        { name = host + "-prepare"; value = mkHost { inherit host; }; }
+      ]) (hostNames "lockdown"));
 
-      nixosConfs = { golden = mkHost { host = "golden"; hostFile = ./hosts/golden.nix; }; }
+      nixosConfs = { golden = mkHost { host = "golden"; }; }
         // classroomConfs // lockdownConfs;
 
       imageFor = host:

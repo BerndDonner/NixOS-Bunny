@@ -5,7 +5,6 @@
 # temporary run controls live here. The normal pipeline is:
 #
 #   ./scripts/mct-vm.py config-check
-#   ./scripts/mct-vm.py generate-hosts
 #   ./scripts/mct-vm.py build-golden
 #   ./scripts/mct-vm.py manual-golden
 #   ./scripts/mct-vm.py finalize-golden

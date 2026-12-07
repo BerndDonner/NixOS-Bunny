@@ -12,7 +12,7 @@ from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
-from mct_vm import artifacts, config, csv_model, nixgen, private_devices, reset, runtime
+from mct_vm import artifacts, config, csv_model, private_devices, reset, runtime
 
 spec = importlib.util.spec_from_file_location("exam", ROOT / "scripts/forgejo-exam.py")
 exam = importlib.util.module_from_spec(spec)
@@ -64,26 +64,17 @@ class WorkflowTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Duplicate"):
             csv_model.read_rollout_csv(path, host_prefix="sharky").active_rows()
 
-    def test_generate_both_modes_and_prefix_change(self):
-        with patch.object(config, "REPO_ROOT", self.root):
-            nixgen.generate_hosts(self.cfg)
-            classroom = self.cfg.generated_hosts_dir / "classroom/bunny01.nix"
-            self.assertTrue(classroom.exists())
-            self.assertTrue((self.cfg.generated_hosts_dir / "lockdown/sharky01.nix").exists())
-            renamed = replace(self.cfg, lockdown_prefix="harpy")
-            nixgen.generate_hosts(renamed)
-            self.assertTrue(classroom.exists())
-            self.assertFalse((self.cfg.generated_hosts_dir / "lockdown/sharky01.nix").exists())
-            self.assertTrue((self.cfg.generated_hosts_dir / "lockdown/harpy01.nix").exists())
+    def test_identity_validation_and_prefix_change(self):
+        classroom, lockdown = csv_model.validate_identities(self.cfg)
+        self.assertEqual(classroom.active_rows()[0].vm, "bunny01")
+        self.assertEqual(lockdown.active_rows()[0].vm, "sharky01")
+        _, renamed = csv_model.validate_identities(replace(self.cfg, lockdown_prefix="harpy"))
+        self.assertEqual(renamed.active_rows()[0].vm, "harpy01")
 
-    def test_identity_conflict_does_not_modify_hosts(self):
-        with patch.object(config, "REPO_ROOT", self.root):
-            nixgen.generate_hosts(self.cfg)
-            before = {p: p.read_bytes() for p in self.cfg.generated_hosts_dir.rglob("*.nix")}
-            self.cfg.lockdown_assignments.write_text(HEADER + ROWS.replace("Alice", "Other"))
-            with self.assertRaisesRegex(ValueError, "Identity mismatch"):
-                nixgen.generate_hosts(self.cfg)
-            self.assertEqual(before, {p: p.read_bytes() for p in self.cfg.generated_hosts_dir.rglob("*.nix")})
+    def test_identity_conflict(self):
+        self.cfg.lockdown_assignments.write_text(HEADER + ROWS.replace("Alice", "Other"))
+        with self.assertRaisesRegex(ValueError, "Identity mismatch"):
+            csv_model.validate_identities(self.cfg)
 
     def test_selection_and_reset_isolation(self):
         with patch.object(config, "CONFIG_DIR", self.root):

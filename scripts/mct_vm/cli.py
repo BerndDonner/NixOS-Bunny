@@ -3,13 +3,12 @@ from __future__ import annotations
 import sys
 
 from .config import CONFIG_PATH, AppConfig, load_config, print_run_controls
-from .csv_model import read_rollout_csv
+from .csv_model import read_rollout_csv, validate_identities
 from .golden import build_golden, finalize_golden
 from .images import build_rollout_images
 from .manual_golden import manual_golden
 from .vm_build import build_vms
 from .learning_path import forgejo_origin
-from .nixgen import generate_hosts
 from .reset import (
     reset_finalized_golden,
     reset_golden,
@@ -27,7 +26,6 @@ SSH_SETUP_COMMANDS = {"build-golden", "finalize-golden", "build-vms"}
 
 PIPELINE = (
     "config-check",
-    "generate-hosts",
     "build-golden",
     "manual-golden",
     "finalize-golden",
@@ -52,7 +50,8 @@ def _short_usage() -> None:
 
 
 def _config_check(cfg: AppConfig) -> int:
-    print("config.toml OK")
+    validate_identities(cfg)
+    print("config.toml and assignment identities OK")
     print(f"  mode                    : {cfg.mode}")
     print(f"  architecture            : {cfg.arch}")
     print(f"  VM assignments          : {cfg.assignments_file}")
@@ -64,7 +63,6 @@ def _config_check(cfg: AppConfig) -> int:
     print(f"  derived VM artifacts    : {cfg.vm_artifacts_dir}")
     print(f"  manual golden           : {cfg.golden_image}")
     print(f"  finalized golden        : {cfg.golden_finalized_image}")
-    print(f"  generated hosts         : {cfg.generated_hosts_dir}")
     print(f"  logs                    : {cfg.logs_dir}")
     print(f"  student home content    : {cfg.student_home_content or '(none)'}")
     print(f"  Bunny bootstrap repo    : {cfg.nixos_bunny_bootstrap_repo}")
@@ -127,7 +125,6 @@ def _print_next_step(command: str, cfg: AppConfig) -> None:
         print(r"  python scripts\mct-vm.py rollout")
         return
     context = {
-        "generate-hosts": " (after committing and publishing any changes)",
         "manual-golden": " (after completing the manual work and shutting down the VM)",
     }.get(command, "")
     print(f"\nNext step{context}:")
@@ -157,7 +154,6 @@ def main(argv: list[str] | None = None) -> int:
 
         handlers = {
             "config-check": _config_check,
-            "generate-hosts": generate_hosts,
             "build-golden": build_golden,
             "manual-golden": manual_golden,
             "finalize-golden": finalize_golden,

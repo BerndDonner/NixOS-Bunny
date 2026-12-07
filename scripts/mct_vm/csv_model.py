@@ -96,3 +96,22 @@ def require_fields(row: CsvRow, fields: Iterable[str], *, command: str) -> None:
             f"{command}: row {row.line_no} ({row.vm or 'no vm'}): "
             f"missing required field(s): {', '.join(missing)}"
         )
+
+
+def validate_identities(cfg) -> tuple[CsvDocument, CsvDocument]:
+    """Matching IDs share the human/course identity, not PC or Windows account."""
+    classroom = read_rollout_csv(cfg.classroom_assignments, host_prefix=cfg.classroom_prefix)
+    lockdown = read_rollout_csv(cfg.lockdown_assignments, host_prefix=cfg.lockdown_prefix)
+    fields = ("course", "forgejo", "full_name", "email")
+    known = {}
+    for row in classroom.all_vm_rows():
+        require_fields(row, fields, command="check-config")
+        known[row.id] = row
+    for row in lockdown.all_vm_rows():
+        require_fields(row, fields, command="check-config")
+        other = known.get(row.id)
+        if other is not None:
+            mismatch = [field for field in fields if row.raw[field] != other.raw[field]]
+            if mismatch:
+                raise ValueError(f"Identity mismatch for id {row.id}: {', '.join(mismatch)}")
+    return classroom, lockdown
