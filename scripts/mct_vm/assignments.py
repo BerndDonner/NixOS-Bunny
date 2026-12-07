@@ -35,8 +35,13 @@ def edit_assignments(cfg) -> int:
     if cfg.run.dry_run:
         print(f'Would edit encrypted assignments: {path}')
         return 0
-    subprocess.run(['sops', 'edit', '--input-type', 'binary', '--output-type', 'binary', str(path)],
-                   env=env, check=True)
+    proc = subprocess.run(['sops', 'edit', '--input-type', 'binary', '--output-type', 'binary', str(path)],
+                          env=env, check=False)
+    # SOPS uses exit code 200 when the editor closes without changes.
+    if proc.returncode == 200:
+        print(f'Assignments unchanged: {path}')
+        return 0
+    proc.check_returncode()
     # Check the result; SOPS is the only editor/crypto implementation.
     from .csv_model import validate_identities
     validate_identities(cfg)
