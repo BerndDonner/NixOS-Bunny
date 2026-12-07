@@ -132,14 +132,17 @@ expect_config() {
 }
 
 # Only Git reads this file; it is not a Nix expression or Home Manager source.
+(
 umask 077
 mkdir -p "$HOME/.config/mct"
+chmod 700 "$HOME/.config/mct"
 identity=$(mktemp "$HOME/.config/mct/identity.XXXXXX")
 trap 'rm -f -- "$identity"' EXIT
 git config --file "$identity" user.name "$full_name"
 git config --file "$identity" user.email "$email"
 mv -f -- "$identity" "$HOME/.config/mct/identity.gitconfig"
 trap - EXIT
+)
 expect_config user.name "$full_name"
 expect_config user.email "$email"
 [[ "$mode" == classroom || "$mode" == lockdown ]] || fail "unknown mode: $mode"

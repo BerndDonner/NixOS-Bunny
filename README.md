@@ -102,7 +102,7 @@ The public setup key is versioned as `assets/ssh/mct-vm-setup.pub` and Nix
 builds exactly that key into Bunny. The private half is never stored in the
 repository; its preparation-host path comes from
 `[provisioning].preparation_host_key` in `scripts/config/config.toml` (normally
-`~/.ssh/mct-vm-setup`). An ssh-agent is not required. `config-check` derives the
+`~/.ssh/mct-vm-setup`). An ssh-agent is not required. `check-config` derives the
 public key from the configured private key and verifies that it matches the
 versioned key. mct-vm never creates or rotates setup keys implicitly. Because
 `student` is already in `wheel` with passwordless `sudo`, later provisioning can
@@ -133,7 +133,8 @@ temporary selections and operational documentation live in
 `scripts/config/config.toml`. The command line only chooses an explicit stage:
 
 ```bash
-./scripts/mct-vm.py config-check
+./scripts/mct-vm.py edit-assignments  # optional
+./scripts/mct-vm.py check-config
 ./scripts/mct-vm.py build-golden
 ./scripts/mct-vm.py manual-golden
 ./scripts/mct-vm.py finalize-golden
@@ -161,10 +162,11 @@ The active mode and architecture are selected under `[workflow]`.
 Each mode has a host prefix, an assignment CSV and a repository source in
 `config.toml`. Assignment paths are relative to `scripts/config/`; other relative paths are
 resolved as documented in `config.toml`. The exact CSV header is
-`pcname,id,course,forgejo,full_name,email`. IDs are two-digit strings; the
+`pcname,id,course,forgejo,full_name,email,windows_user`. IDs are two-digit strings; the
 hostname is the mode's prefix plus the ID. Prefix the PC field with `#` to
 disable a row. Both assignment files can use
-different PC mappings; matching IDs must agree on identity and course.
+different PC mappings and Windows accounts; matching IDs must agree on identity and course.
+The preparation-host assignments are SOPS-encrypted; see [assignment editing](doc/README_assignments.md).
 
 Classroom ARM64 builds select private macOS devices; lockdown builds use
 their own assignments on either architecture. Windows rollout remains AMD64.

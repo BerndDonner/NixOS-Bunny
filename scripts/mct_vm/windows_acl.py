@@ -31,6 +31,11 @@ def validate_root(value: str) -> str:
     return value
 
 
+def validate_account(domain: str, user: str) -> None:
+    if not _HOST.fullmatch(domain) or not valid_name(user):
+        raise ValueError('Invalid Windows domain or account (use sAMAccountName without domain)')
+
+
 def _call(action: str, *args: str) -> str:
     if os.name != 'nt':
         raise RuntimeError('Secure rollout requires Windows PowerShell 5.1 on the teacher PC')
@@ -82,8 +87,7 @@ class Layout:
         return self.unc_vm + '\\' + self.vm + '.vmdk'
 
     def resolve(self, domain: str, user: str) -> str:
-        if not _HOST.fullmatch(domain) or not valid_name(user):
-            raise ValueError('Invalid Windows domain or account (use sAMAccountName without domain)')
+        validate_account(domain, user)
         sid = _call('resolve', domain, user)
         if not _SID.fullmatch(sid):
             raise RuntimeError('Expected an individual domain account SID')

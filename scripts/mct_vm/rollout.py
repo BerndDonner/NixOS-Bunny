@@ -1,51 +1,15 @@
 #!/usr/bin/env python3
-r"""
-mct-vm rollout — MCT VM Rollout (VMware)
+"""Windows deployment: protected staging, remote SYSTEM tasks, per-VM ACLs.
 
-CSV format is the canonical MCT rollout CSV:
-  pcname,id,course,forgejo,full_name,email
-
-The deployment filename is derived from the VM name (host prefix plus ID). The expected SHA256 is read from the sidecar next to the image, e.g.:
-  images\bunny00.vmdk.zst
-  images\bunny00.vmdk.zst.sha256
-
-NORMAL MODE (default)
----------------------
-Goal: minimal network load + verifiable compressed artifact + remote unpack.
-
-1) Copy <file>.vmdk.zst to \\PC\C$\Virtual_Machines\ using robocopy
-2) Verify SHA256 ON THE TARGET (no 4GB read over SMB), best-effort ladder:
-     a) schtasks + PowerShell Get-FileHash
-     b) schtasks + certutil
-     c) local certutil against UNC path (expensive, reads file over network)
-3) Write marker file on the remote share: <remote_file>.sha256 (only for .zst)
-4) Ensure tools\zstd.exe exists on the target
-5) Remote unpack via schtasks as SYSTEM:
-      C:\Virtual_Machines\<file>.vmdk.zst -> C:\Virtual_Machines\<vm>.vmdk
-   The resulting .vmdk is NOT verified (as requested).
-
-EMERGENCY MODE (scripts/config/config.toml: run.rollout_without_verification = true)
-----------------------------
-Goal: get a startable .vmdk onto each PC even if remote execution / hashing is not acceptable.
-
-- No SHA256 over the network (no remote hash, no UNC hash).
-- No marker files (nothing that claims "verified").
-- Copy .vmdk.zst to target (unverified, just for "state completeness"/later use).
-- Locally unpack .vmdk from the source .vmdk.zst, compute local SHA256 reference of the .vmdk,
-  write a manifest CSV row in logdir, then copy the .vmdk to target (unverified).
-
-Manifest is written ONLY in emergency mode (CSV, UTF-8 BOM for Excel).
-
-Assumptions:
-- You have admin access from the rollout machine to \\PC\C$ (UNC admin share).
-- schtasks remote calls work in normal mode (RPC/task scheduler). WinRM is NOT required.
-- Windows 11 targets (PowerShell + certutil present by default).
-
+Emergency mode skips network verification, never NTFS protection. See
+ doc/README_rollout.md for operational prerequisites and recovery.
 """
 
 from __future__ import annotations
 
 import csv
+import base64
+import json
 import datetime as _dt
 import os
 import re
@@ -54,12 +18,13 @@ import sys
 import tempfile
 import time
 from pathlib import Path
-from typing import Optional, Dict, List
+from typing import Optional, Dict
 
 from .artifacts import image_artifacts, read_checksum_sidecar, sha256_file
 from .config import AppConfig, SCRIPTS_ROOT
 from .csv_model import CsvRow, read_rollout_csv, require_fields
 from .selection import select_rows
+from .windows_acl import Layout, validate_account, validate_root
 
 _HEX64_RE = re.compile(r"^[0-9A-Fa-f]{64}$")
 
@@ -87,13 +52,6 @@ def make_logfile(logdir: str) -> str:
     os.makedirs(logdir, exist_ok=True)
     ts = _dt.datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
     return os.path.join(logdir, f"rollout-{ts}.log")
-
-
-def ensure_dir(path: str, *, dry_run: bool, logfile: Optional[str]) -> None:
-    if dry_run:
-        log("INFO", f"[dry-run] mkdir {path}", logfile=logfile)
-        return
-    os.makedirs(path, exist_ok=True)
 
 
 def ping_host(pc: str, *, timeout_ms: int, logfile: Optional[str]) -> bool:
@@ -127,7 +85,7 @@ def robocopy_one(
     cmd = [
         "robocopy", src_dir, dst_dir, filename,
         f"/R:{max(0, int(retries))}", "/W:2",
-        "/NFL", "/NDL", "/NP", "/NJH", "/NJS",
+        "/COPY:DAT", "/NFL", "/NDL", "/NP", "/NJH", "/NJS",
     ]
     p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
     rc = p.returncode
@@ -175,146 +133,43 @@ def _to_unc(pc: str, target_dir: str) -> str:
 
 
 # ------------------------
-# schtasks helpers
+# Local Task Scheduler COM client (remote RPC, numeric status)
 # ------------------------
 
-def _schtasks(
-    pc: str,
-    args: List[str],
-    *,
-    dry_run: bool,
-    logfile: Optional[str],
-) -> subprocess.CompletedProcess[str]:
-    cmd = ["schtasks", "/S", pc] + args
-    if dry_run:
-        log("INFO", "[dry-run] " + " ".join(cmd), logfile=logfile)
-        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
-    p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
-    if p.returncode != 0:
-        out = (p.stdout or "").strip()
-        err = (p.stderr or "").strip()
-        snippet = "\n".join([x for x in [out, err] if x][:12])
-        raise RuntimeError(f"schtasks failed rc={p.returncode}\n{snippet}")
-    return p
+class RemoteCommandFailed(RuntimeError):
+    """The task completed with a failure and was successfully removed."""
 
 
-def _normalize_last_run_time(s: str) -> str:
-    t = (s or "").strip()
-    if not t:
-        return ""
-    tl = t.lower()
-    if tl in {"n/a", "na", "none"}:
-        return ""
-    if "nie" in tl or "never" in tl or "not run" in tl:
-        return ""
-    return t
-
-
-def _get_task_info(pc: str, task_name: str, *, dry_run: bool, logfile: Optional[str]) -> Dict[str, str]:
-    p = _schtasks(
-        pc,
-        ["/Query", "/TN", task_name, "/FO", "CSV", "/V"],
-        dry_run=dry_run,
-        logfile=logfile,
-    )
-    if dry_run:
-        return {"last run time": "", "last run result": "", "status": ""}
-
-    text = (p.stdout or "").strip()
-    if not text:
-        return {}
-
-    reader = csv.reader(text.splitlines())
-    rows = list(reader)
-    if len(rows) < 2:
-        return {}
-
-    header = [h.strip().lower() for h in rows[0]]
-    data = rows[1]
-    if len(data) < len(header):
-        data = data + [""] * (len(header) - len(data))
-
-    raw = {header[i]: (data[i].strip() if i < len(data) else "") for i in range(len(header))}
-
-    def pick(*keys: str) -> str:
-        for k in keys:
-            v = raw.get(k.lower(), "")
-            if v:
-                return v
-        return ""
-
-    last_run_time = pick("last run time", "letzte laufzeit", "letzter lauf", "letzter start")
-    last_run_result = pick("last result", "last run result", "letztes ergebnis", "letztes resultat")
-    status = pick("status", "zustand")
-
-    return {
-        "last run time": _normalize_last_run_time(last_run_time),
-        "last run result": last_run_result.strip(),
-        "status": status.strip(),
-    }
-
-
-def _parse_task_result(s: str) -> Optional[int]:
-    s = (s or "").strip().lower()
-    if not s:
-        return None
+def run_remote_task(*, pc: str, kind: str, component: str, exe: str,
+                    arguments: str, cwd: str, timeout_sec: int, poll_sec: float,
+                    logfile: Optional[str], guard_dir: str) -> None:
+    name = f"MCT_SecureRollout_{kind}_{component}_{time.time_ns()}"
+    payload = base64.b64encode(json.dumps({
+        "pc": pc, "name": name, "exe": exe, "args": arguments, "cwd": cwd,
+        "timeout": max(1, int(timeout_sec)), "poll_ms": max(200, int(poll_sec * 1000)),
+    }).encode()).decode("ascii")
+    helper = Path(__file__).with_name("windows_task.ps1")
+    guard = Path(_to_unc(pc, guard_dir)) / "task.pending"
+    with guard.open("x", encoding="utf-8") as f:
+        f.write(name + "\n")
+    log("INFO", f"Remote SYSTEM task {pc}: {name}", logfile=logfile)
     try:
-        if s.startswith("0x"):
-            return int(s, 16)
-        if s.isdigit():
-            return int(s, 10)
-        return None
-    except ValueError:
-        return None
-
-
-def _sanitize_task_component(s: str) -> str:
-    s = (s or "").strip()
-    if not s:
-        return "X"
-    return re.sub(r"[^A-Za-z0-9_.-]+", "_", s)
-
-
-def _task_debug_dump(pc: str, task_name: str, *, logfile: Optional[str]) -> str:
-    try:
-        p = _schtasks(pc, ["/Query", "/TN", task_name, "/FO", "LIST", "/V"], dry_run=False, logfile=logfile)
-        return (p.stdout or "").strip()
-    except Exception as e:
-        return f"(could not query task details: {e})"
-
-
-def _wait_task_done(
-    *,
-    pc: str,
-    task_name: str,
-    timeout_sec: int,
-    poll_sec: float,
-    logfile: Optional[str],
-) -> None:
-    deadline = time.time() + max(1, int(timeout_sec))
-    while True:
-        if time.time() > deadline:
-            dump = _task_debug_dump(pc, task_name, logfile=logfile)
-            raise RuntimeError(f"Timeout waiting for task on {pc}: {task_name}\n{dump}")
-
-        info = _get_task_info(pc, task_name, dry_run=False, logfile=logfile)
-        res = _parse_task_result((info.get("last run result", "") or "").strip().lower())
-        last_run_time = (info.get("last run time", "") or "").strip()
-
-        if res == 0x41301:
-            time.sleep(max(0.2, float(poll_sec)))
-            continue
-
-        if res == 0 and last_run_time:
-            return
-
-        if res is not None and res != 0:
-            dump = _task_debug_dump(pc, task_name, logfile=logfile)
-            raise RuntimeError(
-                f"Task failed on {pc}: {task_name} (Last Run Result={info.get('last run result','?')})\n{dump}"
-            )
-
-        time.sleep(max(0.2, float(poll_sec)))
+        proc = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive",
+                               "-ExecutionPolicy", "Bypass", "-File", str(helper), payload],
+                              capture_output=True, encoding="utf-8", errors="replace",
+                              timeout=max(1, int(timeout_sec)) + 90)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise RuntimeError(f"Task state/cleanup uncertain: {pc} {name}: {exc}") from exc
+    if proc.returncode:
+        raise RuntimeError(f"Task infrastructure/cleanup failed: {pc} {name}: {proc.stderr} {proc.stdout}")
+    status = json.loads(proc.stdout)
+    if "not_started" in status:
+        guard.unlink()  # the helper failed before attempting registration
+        raise RemoteCommandFailed(f"Task not registered on {pc}: {status['not_started']}")
+    result = status["result"]
+    guard.unlink()  # only after the helper confirmed the task has been deleted
+    if result != 0:
+        raise RemoteCommandFailed(f"Remote task exited {result}: {pc} {name}")
 
 
 # ------------------------
@@ -338,215 +193,39 @@ def certutil_sha256_unc(path: str, *, dry_run: bool) -> str:
     raise RuntimeError("certutil output did not contain a 64-hex SHA256 line")
 
 
-def remote_sha256_via_schtasks_powershell(
-    *,
-    pc: str,
-    target_dir: str,
-    filename: str,
-    timeout_sec: int,
-    poll_sec: float,
-    dry_run: bool,
-    logfile: Optional[str],
-) -> str:
-    """
-    Run PowerShell Get-FileHash on the target via schtasks and write only the hex to a sidecar file.
-    """
-    if dry_run:
-        return "0" * 64
-
-    td = target_dir.replace("/", "\\").rstrip("\\")
-    in_path = _win_join(td, filename)
-    out_name = filename + ".sha256.remote"
-    out_path = _win_join(td, out_name)
-
-    safe = _sanitize_task_component(filename)
-    task_name = f"MCT_Rollout_HashPS_{safe}_{time.time_ns()}"
-
-    ps_in = in_path.replace("'", "''")
-    ps_out = out_path.replace("'", "''")
-    tr = (
-        r'powershell -NoProfile -ExecutionPolicy Bypass -Command '
-        r'"(Get-FileHash -Algorithm SHA256 -LiteralPath ''{infile}'').Hash '
-        r'| Out-File -FilePath ''{outfile}'' -Encoding ASCII -Force"'
-    ).format(infile=ps_in, outfile=ps_out)
-
-    log("INFO", f"Remote SHA256 (PS Get-FileHash): {pc} ({in_path})", logfile=logfile)
-
-    _schtasks(
-        pc,
-        [
-            "/Create",
-            "/TN", task_name,
-            "/TR", tr,
-            "/SC", "ONCE",
-            "/ST", "00:00",
-            "/SD", "01/01/2099",
-            "/RU", "SYSTEM",
-            "/RL", "HIGHEST",
-            "/F",
-        ],
-        dry_run=False,
-        logfile=logfile,
-    )
-
-    try:
-        _schtasks(pc, ["/Run", "/TN", task_name], dry_run=False, logfile=logfile)
-        time.sleep(0.5)
-        _wait_task_done(pc=pc, task_name=task_name, timeout_sec=timeout_sec, poll_sec=poll_sec, logfile=logfile)
-
-        unc_out = _win_join(_to_unc(pc, target_dir), out_name)
-        txt = read_text_file(unc_out)
-        if txt is None:
-            raise RuntimeError(f"Remote hash output file not found/readable: {unc_out}")
-
-        got = normalize_sha(txt)
-        if len(got) != 64:
-            raise RuntimeError(f"Remote hash output invalid (not 64-hex): {unc_out} -> {txt!r}")
-
-        # Best-effort remove sidecar
-        try:
-            os.remove(unc_out)
-        except OSError:
-            pass
-
-        return got
-
-    finally:
-        try:
-            _schtasks(pc, ["/Delete", "/TN", task_name, "/F"], dry_run=False, logfile=logfile)
-        except Exception:
-            pass
-
-
-def remote_sha256_via_schtasks_certutil(
-    *,
-    pc: str,
-    target_dir: str,
-    filename: str,
-    timeout_sec: int,
-    poll_sec: float,
-    dry_run: bool,
-    logfile: Optional[str],
-) -> str:
-    """
-    Run certutil on the target via schtasks and redirect its output to a sidecar file, then parse it.
-    No PowerShell dependency.
-    """
-    if dry_run:
-        return "0" * 64
-
-    td = target_dir.replace("/", "\\").rstrip("\\")
-    in_path = _win_join(td, filename)
-    out_name = filename + ".sha256.remote"
-    out_path = _win_join(td, out_name)
-
-    safe = _sanitize_task_component(filename)
-    task_name = f"MCT_Rollout_HashCU_{safe}_{time.time_ns()}"
-
-    tr = r'cmd.exe /c "certutil -hashfile "{infile}" SHA256 > "{outfile}""'.format(
-        infile=in_path,
-        outfile=out_path,
-    )
-
-    log("INFO", f"Remote SHA256 (certutil): {pc} ({in_path})", logfile=logfile)
-
-    _schtasks(
-        pc,
-        [
-            "/Create",
-            "/TN", task_name,
-            "/TR", tr,
-            "/SC", "ONCE",
-            "/ST", "00:00",
-            "/SD", "01/01/2099",
-            "/RU", "SYSTEM",
-            "/RL", "HIGHEST",
-            "/F",
-        ],
-        dry_run=False,
-        logfile=logfile,
-    )
-
-    try:
-        _schtasks(pc, ["/Run", "/TN", task_name], dry_run=False, logfile=logfile)
-        time.sleep(0.5)
-        _wait_task_done(pc=pc, task_name=task_name, timeout_sec=timeout_sec, poll_sec=poll_sec, logfile=logfile)
-
-        unc_out = _win_join(_to_unc(pc, target_dir), out_name)
-        txt = read_text_file(unc_out)
-        if txt is None:
-            raise RuntimeError(f"Remote certutil output file not found/readable: {unc_out}")
-
-        got = ""
-        for line in txt.splitlines():
-            s = line.strip().replace(" ", "")
-            if _HEX64_RE.match(s):
-                got = s.lower()
-                break
-        if len(got) != 64:
-            raise RuntimeError(f"Remote certutil output did not contain a 64-hex line: {unc_out}")
-
-        # Best-effort remove sidecar
-        try:
-            os.remove(unc_out)
-        except OSError:
-            pass
-
-        return got
-
-    finally:
-        try:
-            _schtasks(pc, ["/Delete", "/TN", task_name, "/F"], dry_run=False, logfile=logfile)
-        except Exception:
-            pass
-
-
 def remote_sha256_best_effort(
-    *,
-    pc: str,
-    target_dir: str,
-    filename: str,
-    unc_path: str,
-    timeout_sec: int,
-    poll_sec: float,
-    dry_run: bool,
-    logfile: Optional[str],
+    *, pc: str, target_dir: str, filename: str, unc_path: str,
+    timeout_sec: int, poll_sec: float, dry_run: bool, logfile: Optional[str],
 ) -> str:
-    """
-    Best-effort remote SHA256 with robust fallbacks:
-      1) PS Get-FileHash
-      2) certutil on target
-      3) local certutil on UNC (expensive)
-    """
     if dry_run:
         return "0" * 64
-
-    try:
-        return remote_sha256_via_schtasks_powershell(
-            pc=pc,
-            target_dir=target_dir,
-            filename=filename,
-            timeout_sec=timeout_sec,
-            poll_sec=poll_sec,
-            dry_run=False,
-            logfile=logfile,
-        )
-    except Exception as e:
-        log("WARN", f"Remote hash via PowerShell failed, trying certutil: {e}", logfile=logfile)
-
-    try:
-        return remote_sha256_via_schtasks_certutil(
-            pc=pc,
-            target_dir=target_dir,
-            filename=filename,
-            timeout_sec=timeout_sec,
-            poll_sec=poll_sec,
-            dry_run=False,
-            logfile=logfile,
-        )
-    except Exception as e:
-        log("WARN", f"Remote hash via certutil failed, falling back to UNC hash (expensive): {e}", logfile=logfile)
-
+    in_path = _win_join(target_dir, filename)
+    out_name = filename + ".sha256.remote"
+    out_path = _win_join(target_dir, out_name)
+    unc_out = _win_join(_to_unc(pc, target_dir), out_name)
+    ps = f"$ErrorActionPreference='Stop'; (Get-FileHash -Algorithm SHA256 -LiteralPath '{in_path}').Hash | Set-Content -LiteralPath '{out_path}' -Encoding ASCII"
+    encoded = base64.b64encode(ps.encode("utf-16-le")).decode("ascii")
+    commands = [
+        ("HashPS", r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe", f"-NoProfile -NonInteractive -EncodedCommand {encoded}"),
+        ("HashCU", r"C:\Windows\System32\cmd.exe", rf"/d /c C:\Windows\System32\certutil.exe -hashfile {in_path} SHA256 > {out_path}"),
+    ]
+    for kind, exe, args in commands:
+        Path(unc_out).unlink(missing_ok=True)
+        try:
+            run_remote_task(pc=pc, kind=kind, component=filename, exe=exe,
+                            arguments=args, cwd=target_dir, timeout_sec=timeout_sec,
+                            poll_sec=poll_sec, logfile=logfile, guard_dir=target_dir)
+            output = read_text_file(unc_out) or ""
+            for line in output.splitlines():
+                candidate = line.strip().replace(" ", "")
+                if _HEX64_RE.fullmatch(candidate):
+                    Path(unc_out).unlink(missing_ok=True)
+                    return candidate.lower()
+            log("WARN", f"{kind} did not return a valid hash", logfile=logfile)
+        except RemoteCommandFailed as exc:
+            log("WARN", str(exc), logfile=logfile)
+        # Infrastructure/cleanup errors deliberately propagate. A possibly
+        # running SYSTEM task must never race a later deployment.
     return certutil_sha256_unc(unc_path, dry_run=False)
 
 
@@ -555,17 +234,24 @@ def remote_sha256_best_effort(
 # ------------------------
 
 def _copy_zstd_tool(*, pc: str, tools_dir: str, unc_tools: str, retries: int, dry_run: bool, logfile: Optional[str]) -> None:
-    zstd_local = os.path.join(tools_dir, "zstd.exe")
-    if not os.path.exists(zstd_local) and not dry_run:
-        raise FileNotFoundError(f"Missing local zstd.exe: {zstd_local}")
-    log("INFO", f"Copy zstd.exe -> {pc}: {unc_tools}\\zstd.exe", logfile=logfile)
-    robocopy_one(tools_dir, unc_tools, "zstd.exe", retries=retries, dry_run=dry_run, logfile=logfile)
+    source = Path(tools_dir) / "zstd.exe"
+    dest = Path(unc_tools) / "zstd.exe"
+    if dry_run:
+        return
+    expected = sha256_file(source)
+    if dest.exists() and sha256_file(dest) == expected:
+        return
+    dest.unlink(missing_ok=True)
+    robocopy_one(tools_dir, unc_tools, "zstd.exe", retries=retries, dry_run=False, logfile=logfile)
+    if sha256_file(dest) != expected:
+        raise RuntimeError(f"zstd.exe hash mismatch on {pc}")
 
 
 def remote_unpack_via_schtasks(
     *,
     pc: str,
     target_dir: str,
+    tools_target_dir: str,
     vm: str,
     zst_filename: str,
     timeout_sec: int,
@@ -581,22 +267,21 @@ def remote_unpack_via_schtasks(
     in_zst = _win_join(td, zst_filename)
     out_tmp = _win_join(td, f"{vm}.vmdk.tmp")
     out_vmdk = _win_join(td, f"{vm}.vmdk")
-    zstd_exe = _win_join(_win_join(td, "tools"), "zstd.exe")
+    zstd_exe = _win_join(tools_target_dir, "zstd.exe")
 
     unc_target = _to_unc(pc, target_dir)
-    unc_tools = _win_join(unc_target, "tools")
+    unc_tools = _to_unc(pc, tools_target_dir)
     unc_vmdk = _win_join(unc_target, f"{vm}.vmdk")
 
-    safe_vm = _sanitize_task_component(vm)
+    safe_vm = vm
     unique = time.time_ns()
-    task_name = f"MCT_Rollout_Unpack_{safe_vm}_{unique}"
 
     # Do not put the long zstd/move command directly into schtasks /TR.
     # In the lockdown case the command became long enough that schtasks/cmd
     # quoting was fragile.  Instead, write a small remote .cmd file and make
     # the scheduled task start only that short script path.
     script_name = f"mct-unpack-{safe_vm}-{unique}.cmd"
-    script_win = _win_join(_win_join(td, "tools"), script_name)
+    script_win = _win_join(tools_target_dir, script_name)
     script_unc = _win_join(unc_tools, script_name)
 
     script = "\r\n".join(
@@ -617,58 +302,15 @@ def remote_unpack_via_schtasks(
 
     write_text_file(script_unc, script, dry_run=False, logfile=logfile)
 
-    # Keep /TR short.  The target-dir default has no spaces, but keep quoting
-    # anyway because the configured Windows target directory may differ.
-    tr = f'cmd.exe /c "{script_win}"'
-
-    log("INFO", f"Remote unpack via schtasks: {pc} ({in_zst} -> {out_vmdk})", logfile=logfile)
-    log("INFO", f"Remote unpack task script: {script_unc}", logfile=logfile)
-
-    ok = False
-    try:
-        _schtasks(
-            pc,
-            [
-                "/Create",
-                "/TN", task_name,
-                "/TR", tr,
-                "/SC", "ONCE",
-                "/ST", "00:00",
-                "/SD", "01/01/2099",
-                "/RU", "SYSTEM",
-                "/RL", "HIGHEST",
-                "/F",
-            ],
-            dry_run=False,
-            logfile=logfile,
-        )
-
-        _schtasks(pc, ["/Run", "/TN", task_name], dry_run=False, logfile=logfile)
-        time.sleep(0.5)
-        _wait_task_done(pc=pc, task_name=task_name, timeout_sec=timeout_sec, poll_sec=poll_sec, logfile=logfile)
-
-        # Hard postcondition: the VM disk we promised to create must exist.
-        # This catches damaged /TR strings, zstd default-output surprises, and
-        # any other case where the task reports success but the .vmdk is absent.
-        if not os.path.exists(unc_vmdk):
-            raise RuntimeError(f"Remote unpack finished, but expected VMDK is missing: {unc_vmdk}")
-
-        ok = True
-        log("INFO", f"Remote unpack OK: {pc} -> {vm}.vmdk", logfile=logfile)
-
-    finally:
-        try:
-            _schtasks(pc, ["/Delete", "/TN", task_name, "/F"], dry_run=False, logfile=logfile)
-        except Exception:
-            pass
-
-        # If the task failed, leave the generated .cmd file on the target for
-        # diagnosis.  On success, remove it to keep tools\ tidy.
-        if ok:
-            try:
-                os.remove(script_unc)
-            except OSError:
-                pass
+    # All arguments are validated, space-free paths. /d disables cmd AutoRun.
+    run_remote_task(pc=pc, kind="Unpack", component=vm,
+                    exe=r"C:\Windows\System32\cmd.exe", arguments=f"/d /c {script_win}",
+                    cwd=tools_target_dir, timeout_sec=timeout_sec, poll_sec=poll_sec,
+                    logfile=logfile, guard_dir=target_dir)
+    if not os.path.isfile(unc_vmdk):
+        raise RuntimeError(f"Remote unpack finished, but expected VMDK is missing: {unc_vmdk}")
+    os.remove(script_unc)
+    log("INFO", f"Remote unpack OK: {pc} -> {vm}.vmdk", logfile=logfile)
 
 # ------------------------
 # Emergency mode helpers
@@ -744,6 +386,8 @@ def deploy_one(
     *,
     pc: str,
     vm: str,
+    windows_domain: str,
+    windows_user: str,
     filename: str,
     expected_sha: str,
     src_dir: str,
@@ -761,32 +405,45 @@ def deploy_one(
     emergency_manifest: Optional[str],
     logfile: Optional[str],
 ) -> None:
-    unc_target = _to_unc(pc, target_dir)
-    unc_tools = _win_join(unc_target, "tools")
+    validate_account(windows_domain, windows_user)
+    layout = Layout(pc, target_dir, vm)
+    unc_target = layout.unc_staging
+    unc_tools = layout.unc_tools
     unc_zst = _win_join(unc_target, filename)
     marker_path = unc_zst + marker_ext
+    deployed_marker = Path(unc_zst + ".deployed.sha256")
     unc_vmdk = _win_join(unc_target, f"{vm}.vmdk")
-
     exp = normalize_sha(expected_sha)
-    if len(exp) != 64:
-        raise ValueError(f"Expected SHA is not 64-hex: {expected_sha}")
-
-    log("INFO", f"Deploy {pc} -> {vm} ({filename})", logfile=logfile)
+    if len(exp) != 64 or filename != f"{vm}.vmdk.zst":
+        raise ValueError("Invalid image name or expected SHA")
+    log("INFO", f"Deploy {pc} -> {layout.root}\\{vm} ({windows_domain}\\{windows_user})", logfile=logfile)
     if debug:
-        log("DEBUG", f"UNC_TARGET={unc_target}", logfile=logfile)
-        log("DEBUG", f"UNC_ZST={unc_zst}", logfile=logfile)
-        log("DEBUG", f"UNC_VMDK={unc_vmdk}", logfile=logfile)
-        log("DEBUG", f"MODE={'EMERGENCY' if emergency else 'NORMAL'}", logfile=logfile)
-
+        log("DEBUG", f"STAGING={layout.unc_staging} TOOLS={layout.unc_tools} FINAL={layout.unc_disk}", logfile=logfile)
+    if dry_run:
+        log("INFO", f"[dry-run] resolve account, secure {layout.unc_root}, stage and publish {layout.unc_disk}; no remote changes", logfile=logfile)
+        return
     if not ping_host(pc, timeout_ms=ping_timeout_ms, logfile=logfile):
         raise ConnectionError(f"Target PC is not reachable by ping: {pc}")
-
-    ensure_dir(unc_target, dry_run=dry_run, logfile=logfile)
-    ensure_dir(unc_tools, dry_run=dry_run, logfile=logfile)
-
+    sid = layout.resolve(windows_domain, windows_user)
+    layout.initialize(sid)
+    guard = Path(unc_target) / "task.pending"
+    if guard.exists():
+        raise RuntimeError(f"Uncertain previous SYSTEM task: {guard.read_text(encoding='utf-8').strip()}; inspect Task Scheduler before removing {guard}")
+    state = layout.state(sid)
     local_zst = os.path.join(src_dir, filename)
-    if not os.path.exists(local_zst):
+    if not os.path.isfile(local_zst):
         raise FileNotFoundError(f"Local file not found: {local_zst}")
+    if not emergency:
+        _copy_zstd_tool(pc=pc, tools_dir=tools_dir, unc_tools=unc_tools, retries=retries, dry_run=False, logfile=logfile)
+        if (not force and state == "ready" and os.path.isfile(unc_zst)
+                and (read_text_file(marker_path) or "").strip() == exp
+                and (read_text_file(str(deployed_marker)) or "").strip() == f"{exp} {sid}"):
+            log("INFO", f"Up-to-date (published marker and ACLs match): {layout.unc_disk}", logfile=logfile)
+            return
+    layout.prepare_replace(sid)
+    # Invalidate publication before any new work. A verified compressed marker
+    # alone must never cause an old VM to be treated as successfully deployed.
+    deployed_marker.unlink(missing_ok=True)
 
     # ------------------
     # EMERGENCY
@@ -796,6 +453,9 @@ def deploy_one(
             raise RuntimeError("Internal error: emergency_manifest missing in emergency mode")
 
         # 1) Copy .zst (unverified)
+        Path(marker_path).unlink(missing_ok=True)
+        Path(unc_zst).unlink(missing_ok=True)
+        Path(unc_vmdk).unlink(missing_ok=True)
         log("WARN", f"EMERGENCY: copy .zst unverified: {filename}", logfile=logfile)
         robocopy_one(src_dir, unc_target, filename, retries=retries, dry_run=dry_run, logfile=logfile)
 
@@ -820,6 +480,9 @@ def deploy_one(
             log("WARN", f"EMERGENCY: copy .vmdk unverified: {os.path.basename(local_vmdk)} -> {unc_vmdk}", logfile=logfile)
             robocopy_one(tmpdir, unc_target, os.path.basename(local_vmdk), retries=retries, dry_run=dry_run, logfile=logfile)
 
+            layout.check_privileged_files()
+            layout.publish(sid)
+
             # 5) Manifest row
             append_emergency_manifest(
                 emergency_manifest,
@@ -829,7 +492,7 @@ def deploy_one(
                     "vm": vm,
                     "vmdk_sha256_ref": vmdk_ref,
                     "local_vmdk_path": local_vmdk,
-                    "unc_vmdk_path": unc_vmdk,
+                    "unc_vmdk_path": layout.unc_disk,
                     "note": "EMERGENCY_UNVERIFIED_COPY",
                     "error": "",
                 },
@@ -847,7 +510,7 @@ def deploy_one(
                         "vm": vm,
                         "vmdk_sha256_ref": "",
                         "local_vmdk_path": local_vmdk,
-                        "unc_vmdk_path": unc_vmdk,
+                        "unc_vmdk_path": layout.unc_disk,
                         "note": "EMERGENCY_FAILED",
                         "error": str(e),
                     },
@@ -879,67 +542,31 @@ def deploy_one(
     # NORMAL
     # ------------------
 
-    # 0) Ensure zstd.exe present on target
-    _copy_zstd_tool(pc=pc, tools_dir=tools_dir, unc_tools=unc_tools, retries=retries, dry_run=dry_run, logfile=logfile)
-
-    # Skip logic: marker for .zst only
-    if not force:
-        marker_txt = read_text_file(marker_path)
-        if marker_txt is not None:
-            got_marker = normalize_sha(marker_txt)
-            if got_marker == exp and os.path.exists(unc_zst):
-                log("INFO", f"Up-to-date (marker match), skipping .zst copy: {unc_zst}", logfile=logfile)
-                # Ensure vmdk exists; if not, unpack now
-                if os.path.exists(unc_vmdk):
-                    if debug:
-                        log("DEBUG", f"Remote .vmdk exists, skipping unpack: {unc_vmdk}", logfile=logfile)
-                    return
-                remote_unpack_via_schtasks(
-                    pc=pc,
-                    target_dir=target_dir,
-                    vm=vm,
-                    zst_filename=filename,
-                    timeout_sec=unpack_timeout_sec,
-                    poll_sec=unpack_poll_sec,
-                    dry_run=dry_run,
-                    logfile=logfile,
-                )
-                return
-
-    # 1) Copy .zst
-    robocopy_one(src_dir, unc_target, filename, retries=retries, dry_run=dry_run, logfile=logfile)
-
-    # 2) Verify .zst hash with best-effort ladder
-    got = remote_sha256_best_effort(
-        pc=pc,
-        target_dir=target_dir,
-        filename=filename,
-        unc_path=unc_zst,
-        timeout_sec=max(60, int(unpack_timeout_sec)),
-        poll_sec=unpack_poll_sec,
-        dry_run=dry_run,
-        logfile=logfile,
-    )
-
-    if got != exp:
-        raise RuntimeError(f"SHA mismatch for .zst (exp={exp} got={got})")
-
-    log("INFO", "SHA OK (.zst)", logfile=logfile)
-
-    # 3) Write marker
-    write_text_file(marker_path, got + "\n", dry_run=dry_run, logfile=logfile)
-
-    # 4) Remote unpack
+    # Reuse a verified protected compressed artifact, not an unverified VM.
+    if force or not os.path.isfile(unc_zst) or (read_text_file(marker_path) or "").strip() != exp:
+        Path(marker_path).unlink(missing_ok=True)
+        Path(unc_zst).unlink(missing_ok=True)
+        robocopy_one(src_dir, unc_target, filename, retries=retries, dry_run=False, logfile=logfile)
+        layout.check_privileged_files()
+        got = remote_sha256_best_effort(
+            pc=pc, target_dir=layout.staging, filename=filename, unc_path=unc_zst,
+            timeout_sec=max(60, int(unpack_timeout_sec)), poll_sec=unpack_poll_sec,
+            dry_run=False, logfile=logfile,
+        )
+        if got != exp:
+            raise RuntimeError(f"SHA mismatch for .zst (exp={exp} got={got})")
+        write_text_file(marker_path, got + "\n", dry_run=False, logfile=logfile)
+    layout.check_privileged_files()
+    Path(unc_vmdk).unlink(missing_ok=True)
     remote_unpack_via_schtasks(
-        pc=pc,
-        target_dir=target_dir,
-        vm=vm,
-        zst_filename=filename,
-        timeout_sec=unpack_timeout_sec,
-        poll_sec=unpack_poll_sec,
-        dry_run=dry_run,
-        logfile=logfile,
+        pc=pc, target_dir=layout.staging, tools_target_dir=layout.tools,
+        vm=vm, zst_filename=filename, timeout_sec=unpack_timeout_sec,
+        poll_sec=unpack_poll_sec, dry_run=False, logfile=logfile,
     )
+    layout.check_privileged_files()
+    layout.publish(sid)
+    write_text_file(str(deployed_marker), f"{exp} {sid}\n", dry_run=False, logfile=logfile)
+    log("INFO", f"Published {layout.unc_disk} for {sid}", logfile=logfile)
 
 
 # ------------------------
@@ -962,6 +589,7 @@ def rollout_images(cfg: AppConfig) -> int:
             "ARM64 images may be built and staged for private devices, but are never deployed by rollout."
         )
 
+    validate_root(cfg.rollout_windows_vm_directory)
     logfile = make_logfile(str(cfg.logs_dir))
 
     log("INFO", "=== Rollout started ===", logfile=logfile)
@@ -983,6 +611,8 @@ def rollout_images(cfg: AppConfig) -> int:
     )
 
     csv_path = str(cfg.assignments_file)
+    if cfg.assignments_file.suffix == ".sops":
+        raise ValueError("Run rollout from the staged Windows SSD, not encrypted preparation-host assignments")
     src_dir = str(cfg.rollout_prepared_images_dir)
     tools_dir = str(SCRIPTS_ROOT / "tools")
 
@@ -1085,8 +715,11 @@ def rollout_images(cfg: AppConfig) -> int:
         for row, pc, deploy_vm, sha in selected:
             artifacts = image_artifacts(row.vm)
             try:
+                require_fields(row, ["windows_user"], command="rollout")
                 deploy_one(
                     pc=pc,
+                    windows_domain=cfg.rollout_windows_domain,
+                    windows_user=row.raw["windows_user"],
                     vm=deploy_vm,
                     filename=artifacts.compressed_name,
                     expected_sha=sha,

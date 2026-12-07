@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import sys
 
+from .assignments import edit_assignments
 from .config import CONFIG_PATH, AppConfig, load_config, print_run_controls
 from .csv_model import read_rollout_csv, validate_identities
 from .golden import build_golden, finalize_golden
@@ -25,7 +26,7 @@ SSH_SETUP_COMMANDS = {"build-golden", "finalize-golden", "build-vms"}
 
 
 PIPELINE = (
-    "config-check",
+    "check-config",
     "build-golden",
     "manual-golden",
     "finalize-golden",
@@ -35,17 +36,20 @@ PIPELINE = (
     "rollout",
 )
 
-COMMANDS = set(PIPELINE) | {
+RESET_COMMANDS = (
     "reset-golden",
     "reset-finalized-golden",
     "reset-vms",
     "reset-rollout-images",
-}
+)
+COMMANDS = set(PIPELINE) | set(RESET_COMMANDS) | {"edit-assignments"}
 
 
 def _short_usage() -> None:
     print("Usage: ./scripts/mct-vm.py <command>")
-    print("Commands: " + ", ".join(sorted(COMMANDS)))
+    print("\nConfiguration:\n  edit-assignments\n  check-config")
+    print("\nBuild and deployment pipeline:\n  " + "\n  ".join(PIPELINE[1:]))
+    print("\nReset commands:\n  " + "\n  ".join(RESET_COMMANDS))
     print(f"All settings and command documentation are in {CONFIG_PATH}.")
 
 
@@ -75,6 +79,7 @@ def _config_check(cfg: AppConfig) -> int:
     print(f"  rollout image source    : {cfg.rollout_prepared_images_dir}")
     print(f"  rollout staging dir     : {cfg.rollout_staging_dir or '(not configured)'}")
     print(f"  Windows VM directory    : {cfg.rollout_windows_vm_directory}")
+    print(f"  Windows domain          : {cfg.rollout_windows_domain}")
 
     if not cfg.assignments_file.is_file():
         print(f"WARN: active assignments file does not exist: {cfg.assignments_file}")
@@ -133,6 +138,9 @@ def _print_next_step(command: str, cfg: AppConfig) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     args = sys.argv[1:] if argv is None else argv
+    if args in (["--help"], ["-h"]):
+        _short_usage()
+        return 0
     if len(args) != 1 or args[0] not in COMMANDS:
         _short_usage()
         return 2
@@ -147,13 +155,14 @@ def main(argv: list[str] | None = None) -> int:
                 public_key=cfg.provisioning_public_key,
             )
 
-        if command != "config-check":
+        if command != "check-config":
             print(f"Mode: {cfg.mode}")
             print(f"Architecture: {cfg.arch}")
             print_run_controls(cfg)
 
         handlers = {
-            "config-check": _config_check,
+            "edit-assignments": edit_assignments,
+            "check-config": _config_check,
             "build-golden": build_golden,
             "manual-golden": manual_golden,
             "finalize-golden": finalize_golden,

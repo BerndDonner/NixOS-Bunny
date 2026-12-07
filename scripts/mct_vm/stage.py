@@ -9,7 +9,7 @@ from pathlib import Path
 
 from .artifacts import image_artifacts, verify_checksum_sidecar
 from .config import AppConfig, REPO_ROOT, SCRIPTS_ROOT
-from .csv_model import CsvRow, read_rollout_csv, require_fields
+from .csv_model import CsvDocument, CsvRow, require_fields, validate_identities
 from .private_devices import PrivateDevice, validate_private_devices
 
 
@@ -68,7 +68,7 @@ def _repo_ignore(_directory: str, names: list[str]) -> set[str]:
         "repos",
     }
     for name in names:
-        if name in always or name.endswith(".pyc"):
+        if (name in always or name.endswith((".pyc", ".sops")) or name in {".sops.yaml", "hosts", "rollout-bunny.csv", "rollout-sharky.csv"}):
             ignored.add(name)
     return ignored
 
@@ -77,10 +77,9 @@ def _artifact_dir(cfg: AppConfig, arch: str) -> Path:
     return cfg.vm_images_root / arch / cfg.golden_image.stem
 
 
-def _preflight_school_images(cfg: AppConfig) -> list[StagedImage]:
+def _preflight_school_images(cfg: AppConfig, doc: CsvDocument) -> list[StagedImage]:
     # The actual classroom rollout always targets Windows/amd64 school PCs,
     # independent of which architecture happened to be built most recently.
-    doc = read_rollout_csv(cfg.assignments_file, host_prefix=cfg.host_prefix)
     rows = doc.active_rows()
     if not rows:
         raise ValueError(f"No active VM rows found in {cfg.assignments_file}")
@@ -88,7 +87,7 @@ def _preflight_school_images(cfg: AppConfig) -> list[StagedImage]:
     source_dir = _artifact_dir(cfg, "amd64")
     staged: list[StagedImage] = []
     for row in rows:
-        require_fields(row, ["vm"], command="stage-rollout")
+        require_fields(row, ["vm", "windows_user"], command="stage-rollout")
         artifacts = image_artifacts(row.vm)
         image = artifacts.compressed(source_dir)
         sidecar = artifacts.checksum(source_dir)
@@ -115,12 +114,12 @@ def _private_artifact(cfg: AppConfig, device: PrivateDevice) -> tuple[str, Path,
     raise AssertionError(device.artifact_format)
 
 
-def _preflight_private_images(cfg: AppConfig) -> list[PrivateStagedImage]:
+def _preflight_private_images(cfg: AppConfig, classroom_doc: CsvDocument) -> list[PrivateStagedImage]:
     if cfg.mode != "classroom":
         return []
 
     devices = validate_private_devices(cfg)
-    classroom = read_rollout_csv(cfg.classroom_assignments, host_prefix=cfg.classroom_prefix).active_rows()
+    classroom = classroom_doc.active_rows()
     rows_by_vm = {row.vm: row for row in classroom}
 
     result: list[PrivateStagedImage] = []
@@ -172,6 +171,12 @@ def _prepare_staged_config(config_path: Path) -> None:
             f"Expected exactly one workflow arch setting in staged config, found {count}: {config_path}"
         )
 
+    # On Windows the staged configuration refers to plaintext CSVs. No SOPS
+    # binary or key is needed. The preparation-host config is unchanged.
+    text, count = re.subn(r'(?m)^assignments\s*=\s*"rollout-(bunny|sharky)\.csv\.sops"\s*$',
+                         r'assignments = "rollout-\1.csv"', text)
+    if count != 2:
+        raise RuntimeError("Expected two canonical encrypted assignment paths in staged config")
     config_path.write_text(text, encoding="utf-8")
 
 
@@ -310,10 +315,11 @@ def stage_rollout(cfg: AppConfig) -> int:
         )
 
     print("Preflight: verifying all school deployment images and sidecar checksums...")
-    school_images = _preflight_school_images(cfg)
+    classroom_doc, lockdown_doc = validate_identities(cfg)
+    school_images = _preflight_school_images(cfg, classroom_doc if cfg.mode == "classroom" else lockdown_doc)
     print(f"School preflight OK: {len(school_images)} image(s)")
 
-    private_images = _preflight_private_images(cfg)
+    private_images = _preflight_private_images(cfg, classroom_doc)
     if cfg.mode == "classroom":
         print(f"Private preflight OK: {len(private_images)} device profile(s)")
 
@@ -364,7 +370,10 @@ def stage_rollout(cfg: AppConfig) -> int:
         ignore=_repo_ignore,
         copy_function=shutil.copy2,
     )
-    _prepare_staged_config(destination / "scripts" / "config" / "config.toml")
+    staged_config = destination / "scripts" / "config"
+    _prepare_staged_config(staged_config / "config.toml")
+    for doc, family in ((classroom_doc, "bunny"), (lockdown_doc, "sharky")):
+        (staged_config / f"rollout-{family}.csv").write_text(doc.text, encoding="utf-8", newline="")
 
     image_dir = destination / "images"
     image_dir.mkdir(parents=True, exist_ok=True)

@@ -50,7 +50,8 @@ Configure a dedicated directory on the mounted SSD:
 [rollout]
 prepared_images_dir = "images"
 staging_dir = "/run/media/bernd/MCT-ROLLOUT/NixOS-Bunny"
-windows_vm_directory = 'C:\Virtual_Machines'
+windows_vm_directory = 'C:\MCT_VMS'
+windows_domain = "GBS"
 ```
 
 `stage-rollout` always stages **all active school VMs**; `[run].vms_include` /
@@ -64,8 +65,8 @@ with the required amd64/arm64 artifacts.
 ```
 
 The staged directory is self-contained for Windows rollout and includes the
-repository/tooling, root `images/`, `scripts/tools/zstd.exe`, and the active
-rollout CSV. In classroom mode it also contains `private/manifest.csv`,
+repository/tooling, root `images/`, `scripts/tools/zstd.exe`, and both decrypted
+rollout CSVs. In classroom mode it also contains `private/manifest.csv`,
 `private/images/{amd64,arm64}/` and one `students/<forgejo>-<bunnyXX>/INFO.txt`
 folder per student with private devices. Private/local repositories under
 `repos/` are explicitly excluded.
@@ -77,7 +78,7 @@ device images and are never deployed to school PCs by this command.
 
 
 Requirements are Python 3.11+ and the standard Windows tools used by rollout
-(`robocopy`, `schtasks`, PowerShell/certutil, administrative shares):
+(`robocopy`, Task Scheduler RPC, PowerShell/certutil, administrative shares):
 
 ```text
 python scripts\mct-vm.py rollout
@@ -94,3 +95,48 @@ Normal rollout copies the compressed image, verifies its SHA256 on the target,
 writes the remote verification marker and unpacks remotely.
 `rollout_without_verification = true` remains the emergency path and writes an
 emergency manifest instead of claiming normal remote verification.
+
+## Protected Windows layout
+
+The configured root must be a normal direct child of `C:\`; all paths derive
+from `windows_vm_directory`. New installations use `C:\MCT_VMS`. The old
+`C:\Virtual_Machines` layout is never migrated, modified or used by rollout.
+Use the independent legacy cleanup script when appropriate.
+
+```
+C:\MCT_VMS\tools\zstd.exe
+C:\MCT_VMS\staging\sharky00\sharky00.vmdk.zst
+C:\MCT_VMS\sharky00\sharky00.vmdk
+```
+
+The local elevated teacher session creates and verifies SID-based ACLs via
+C$. The root permits ordinary users to traverse/list, not create or delete;
+`tools` and `staging` are admin/SYSTEM only. Each VM directory permits just
+its assigned domain user to create VMware lock files and modify its disk.
+The directory itself is administrator-owned and not replaceable by that user.
+The VMX remains wherever VMware created it; select the new disk path manually.
+
+The on-demand SYSTEM tasks use the Windows Task Scheduler COM API over the
+same remote service, with no scheduled date or trigger. Commands use only
+protected paths. A `task.pending` file left in staging indicates uncertain
+task state: inspect the named task on that PC and remove it only after
+confirming it is no longer running, before removing the guard and retrying.
+No automatic fallback is allowed if task cleanup cannot be confirmed.
+
+A verified compressed marker and a separate published marker are distinct;
+only the latter, matching the current SID and verified ACLs, allows a skip.
+The VMDK itself is mutable student data, not a checksum-verified immutable disk.
+Emergency rollout still uses the protected staging and ACL publication steps.
+
+Run outside lessons with VMs completely powered off (not suspended), and no
+concurrent rollout or student access during replacement. A lock/snapshot/extra
+file or open disk blocks replacement; external VMX suspend state cannot be
+reliably detected by the rollout. Unexpected ACLs, reparse points and hard
+links cause failure rather than repair. A failed publication may leave an
+administrator-only incoming/retired directory in staging; inspect it before
+retrying. No recursive deletion of a student-writable VM tree is performed.
+
+Windows acceptance testing is necessary: PowerShell 5.1 must permit the local
+.NET `Add-Type` helper, the remote Task Scheduler RPC must work, and VMware
+must be tested under an actual ordinary student account. Linux unit tests do
+not establish that the real NTFS ACLs or VMware access are correct.

@@ -12,3 +12,6 @@ logs/
 /repos/
 
 /hosts/generated/
+
+/scripts/config/rollout-bunny.csv
+/scripts/config/rollout-sharky.csv

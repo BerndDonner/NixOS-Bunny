@@ -20,8 +20,8 @@ spec.loader.exec_module(exam)
 
 HEADER = ",".join(csv_model.CANONICAL_FIELDS) + "\n"
 ROWS = (
-    "PC1,01,I3A,alice,Alice,alice@example.invalid\n"
-    "PC2,02,E3A,bob,Bob,bob@example.invalid\n"
+    "PC1,01,I3A,alice,Alice,alice@example.invalid,Alice.Windows\n"
+    "PC2,02,E3A,bob,Bob,bob@example.invalid,Bob.Windows\n"
 )
 
 

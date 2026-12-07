@@ -30,6 +30,7 @@
           git
           openssh
           zstd
+          sops
         ];
 
         message = "🐍 NixOS-Bunny management shell ready";

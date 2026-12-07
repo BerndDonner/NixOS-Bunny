@@ -1,14 +1,17 @@
 from __future__ import annotations
 
 import csv
+import io
 import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable
 
+from .assignments import assignment_text
+
 ID_RE = re.compile(r"^[0-9]{2}$")
 
-CANONICAL_FIELDS = ["pcname", "id", "course", "forgejo", "full_name", "email"]
+CANONICAL_FIELDS = ["pcname", "id", "course", "forgejo", "full_name", "email", "windows_user"]
 
 
 @dataclass
@@ -34,6 +37,7 @@ class CsvRow:
 class CsvDocument:
     path: Path
     rows: list[CsvRow]
+    text: str
 
     def active_rows(self) -> list[CsvRow]:
         rows = [row for row in self.rows if row.is_active]
@@ -62,7 +66,8 @@ def read_rollout_csv(path: str | Path, *, host_prefix: str) -> CsvDocument:
     csv_path = Path(path)
     rows: list[CsvRow] = []
     header_seen = False
-    with csv_path.open("r", encoding="utf-8-sig", newline="") as f:
+    text = assignment_text(csv_path)
+    with io.StringIO(text, newline="") as f:
         for line_no, row in enumerate(csv.reader(f), start=1):
             cells = [cell.strip() for cell in row]
             if not any(cells):
@@ -86,7 +91,7 @@ def read_rollout_csv(path: str | Path, *, host_prefix: str) -> CsvDocument:
             rows.append(CsvRow(line_no=line_no, raw=raw, is_commented=commented))
     if not header_seen:
         raise ValueError(f"{csv_path}: missing CSV header")
-    return CsvDocument(path=csv_path, rows=rows)
+    return CsvDocument(path=csv_path, rows=rows, text=text)
 
 
 def require_fields(row: CsvRow, fields: Iterable[str], *, command: str) -> None:

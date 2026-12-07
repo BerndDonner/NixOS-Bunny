@@ -78,6 +78,7 @@ class AppConfig:
     rollout_prepared_images_dir: Path
     rollout_staging_dir: Path | None
     rollout_windows_vm_directory: str
+    rollout_windows_domain: str
     run: RunConfig
 
     @property
@@ -255,7 +256,7 @@ def load_config(path: Path = CONFIG_PATH) -> AppConfig:
     rollout = _table(
         data,
         "rollout",
-        {"prepared_images_dir", "staging_dir", "windows_vm_directory"},
+        {"prepared_images_dir", "staging_dir", "windows_vm_directory", "windows_domain"},
     )
     run = _table(
         data,
@@ -339,6 +340,7 @@ def load_config(path: Path = CONFIG_PATH) -> AppConfig:
         rollout_windows_vm_directory=_required_str(
             rollout, "windows_vm_directory", "rollout"
         ),
+        rollout_windows_domain=_required_str(rollout, "windows_domain", "rollout"),
         run=RunConfig(
             vms_include=_string_list(run, "vms_include", "run", ("*",)),
             vms_exclude=_string_list(run, "vms_exclude", "run", ()),

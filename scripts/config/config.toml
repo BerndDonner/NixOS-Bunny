@@ -4,7 +4,8 @@
 # mct-vm.py deliberately has no command-line options. Persistent settings and
 # temporary run controls live here. The normal pipeline is:
 #
-#   ./scripts/mct-vm.py config-check
+#   ./scripts/mct-vm.py edit-assignments  # optional, active mode
+#   ./scripts/mct-vm.py check-config
 #   ./scripts/mct-vm.py build-golden
 #   ./scripts/mct-vm.py manual-golden
 #   ./scripts/mct-vm.py finalize-golden
@@ -88,9 +89,10 @@ optimize_image_size = true
 learning_path = "repos/MCT-Lernpfad"
 
 [classroom]
-# Assignment paths are relative to scripts/config/. The CSV stores two-digit IDs.
+# SOPS-encrypted assignment paths on the preparation host. stage-rollout writes
+# plaintext CSVs and adjusts these paths on the private SSD. IDs are two digits.
 host_prefix = "bunny"
-assignments = "rollout-bunny.csv"
+assignments = "rollout-bunny.csv.sops"
 source = "repos/MCT_{course}"
 student_origin = "https://forgejo.meisterk.de/Microcontrollertechnik/{repo}.git"
 
@@ -101,7 +103,7 @@ exam_owner = "donner"
 
 [lockdown]
 host_prefix = "sharky"
-assignments = "rollout-sharky.csv"
+assignments = "rollout-sharky.csv.sops"
 # Local exam source per course. Commit all intended refs before building.
 source = "repos/MCT_AP26"
 
@@ -116,7 +118,8 @@ prepared_images_dir = "images"
 staging_dir = "/run/media/bernd/Extreme SSD/rollout_I3A_SA1"
 
 # Target directory on the Windows classroom PCs.
-windows_vm_directory = 'C:\Virtual_Machines'
+windows_vm_directory = 'C:\MCT_VMS'
+windows_domain = "GBS"
 
 
 # ============================================================================
