@@ -177,6 +177,7 @@ Temporary run controls remain under `[run]`. `vms_include` / `vms_exclude`
 select rows for `build-vms`, `build-rollout-images` and their selected reset
 commands; `rollout_include` / `rollout_exclude` affect Windows rollout only.
 Patterns are case-insensitive `*`/`?` globs over CSV fields and full-name words.
+`check-config` shows the effective build, rollout and complete SSD selections.
 
 ### Artifact names are the build state
 
@@ -282,8 +283,8 @@ Before provisioning missing VMs, `build-vms` requires a clean host NixOS-Bunny
 checkout matching the published bootstrap HEAD and records that commit once.
 In each temporary VM it fetches the existing NixOS-Bunny origin, switches to
 `master`, fast-forwards to the recorded commit and verifies HEAD, even when the
-Golden already contains that commit. It then copies the host file and
-`config.toml` before the first rebuild. This updates the versioned system
+Golden already contains that commit. The first rebuild uses the generic
+configuration for the selected VM name. This updates the versioned system
 configuration without rebuilding or modifying the protected Golden. A Golden
 with a dirty or incompatible checkout fails rather than silently discarding
 changes. Later manual Git operations can use the normal tracking branch.
@@ -514,7 +515,6 @@ sudo systemctl restart mct-bootstrap-nixos-bunny.service
 - `modules/mct-vm.nix` — system/desktop/VM configuration
 - `modules/home/student.nix` — Home Manager entry point for `student`
 - `modules/home/modules/git.nix` — global Git defaults and recovery aliases
-- `hosts/` — golden and generated host identities
 - `[golden_image].student_home_content` — explicit source tree copied into the student home before the manual phase
 - `scripts/mct_vm/golden.py` — golden build/finalization and protected-copy lifecycle
 - `scripts/mct_vm/vm_build.py` — atomic per-VM classroom/lockdown builds
@@ -523,7 +523,7 @@ sudo systemctl restart mct-bootstrap-nixos-bunny.service
 - `scripts/mct_vm/stage.py` — verified self-contained rollout-SSD staging
 - `scripts/mct-vm.py` — single entry point for image preparation and rollout
 - `scripts/flake.nix` — separate development shell for the management tools
-- `scripts/config/rollout-bunny.csv`, `scripts/config/rollout-sharky.csv` — assignment inputs
+- `scripts/config/rollout-bunny.csv.sops`, `scripts/config/rollout-sharky.csv.sops` — encrypted assignment inputs
 
 ## Tests
 

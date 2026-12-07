@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Retire the old C:\Virtual_Machines installation; never run target-side code.
+r"""Retire the old C:\Virtual_Machines installation; never run target-side code.
 
 Windows, elevated teacher session, maintenance window (no student sessions,
 VMs or concurrent rollout). Default: inspect only. --apply: no prompts.

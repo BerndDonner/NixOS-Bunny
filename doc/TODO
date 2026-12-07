@@ -4,7 +4,7 @@ See [README.md](../README.md) for the image lifecycle.
 
 ## Acceptance checks before deployment
 
-- `scripts/config/rollout-sharky.csv` must be created/reviewed for the actual exam seating/selection.
+- `scripts/config/rollout-sharky.csv.sops` must be reviewed via `edit-assignments` for the actual exam seating/selection.
 - `[lockdown].source` must resolve to the clean local exam Git repository for each selected course under ignored `repos/`.
 - Pilot-test one classroom and one lockdown VM end-to-end on AMD64; repeat on ARM64 if that architecture is used. Check identity, selected branch, VS Code workspace, Arduino compile/upload, and Git origin. For lockdown, verify final switch, old-generation removal, bootloader update, firewall validation and cold boot.
 - Verify the local login student / mct, optional passwd change and KWallet unlock on both VM types. On Sharky, verify that sudo rejects both the initial and a changed student password, accepts only the separate teacher root password, and prompts again on the next invocation. Never disclose the root password to students.

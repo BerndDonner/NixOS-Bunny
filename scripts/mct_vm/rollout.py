@@ -22,10 +22,10 @@ from typing import Optional, Dict
 
 from .artifacts import image_artifacts, read_checksum_sidecar, sha256_file
 from .config import AppConfig, SCRIPTS_ROOT
-from .csv_model import CsvRow, read_rollout_csv, require_fields
+from .csv_model import CsvRow, read_rollout_csv
 from .selection import select_rows
 from .stage import validate_staged_medium
-from .windows_acl import Layout, validate_account, validate_root
+from .windows_acl import Layout, validate_account, validate_root, validate_windows_rows
 
 _HEX64_RE = re.compile(r"^[0-9A-Fa-f]{64}$")
 
@@ -677,13 +677,15 @@ def rollout_images(cfg: AppConfig) -> int:
             print(f'Log: "{os.path.abspath(logfile)}"')
             return 0
 
+        validate_windows_rows(rollout_rows, domain=cfg.rollout_windows_domain,
+                              root=cfg.rollout_windows_vm_directory,
+                              command="rollout", required=True)
         selected: list[tuple[CsvRow, str, str, str]] = []
 
         # Preflight the complete selected rollout before touching any classroom
         # PC.  The CSV contains only the PC/VM mapping; image filenames and
         # checksums are derived from the canonical artifact naming rules.
         for row in rollout_rows:
-            require_fields(row, ["pcname", "vm"], command="rollout")
             pc = row.raw["pcname"].strip()
 
             artifacts = image_artifacts(row.vm)
@@ -717,7 +719,6 @@ def rollout_images(cfg: AppConfig) -> int:
         for row, pc, deploy_vm, sha in selected:
             artifacts = image_artifacts(row.vm)
             try:
-                require_fields(row, ["windows_user"], command="rollout")
                 deploy_one(
                     pc=pc,
                     windows_domain=cfg.rollout_windows_domain,

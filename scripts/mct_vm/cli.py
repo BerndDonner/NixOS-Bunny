@@ -4,7 +4,7 @@ import sys
 
 from .assignments import edit_assignments
 from .config import CONFIG_PATH, AppConfig, load_config, print_run_controls
-from .csv_model import read_rollout_csv, validate_identities
+from .csv_model import validate_identities
 from .golden import build_golden, finalize_golden
 from .images import build_rollout_images
 from .manual_golden import manual_golden
@@ -17,7 +17,9 @@ from .reset import (
     reset_vms,
 )
 from .rollout import rollout_images
-from .private_devices import validate_private_devices
+from .private_devices import active_build_rows, validate_private_devices
+from .selection import select_rows
+from .windows_acl import validate_windows_rows
 from .runtime import verify_provisioning_key_pair
 from .stage import stage_rollout
 
@@ -54,7 +56,15 @@ def _short_usage() -> None:
 
 
 def _config_check(cfg: AppConfig) -> int:
-    validate_identities(cfg)
+    classroom, lockdown = validate_identities(cfg)
+    active = (classroom if cfg.mode == "classroom" else lockdown).active_rows()
+    warnings = validate_windows_rows(
+        classroom.active_rows() + lockdown.active_rows(),
+        domain=cfg.rollout_windows_domain, root=cfg.rollout_windows_vm_directory,
+        command="check-config", required=False,
+    )
+    build = active_build_rows(cfg)
+    deploy = select_rows(active, include=cfg.run.rollout_include, exclude=cfg.run.rollout_exclude)
     print("config.toml and assignment identities OK")
     print(f"  mode                    : {cfg.mode}")
     print(f"  architecture            : {cfg.arch}")
@@ -81,10 +91,18 @@ def _config_check(cfg: AppConfig) -> int:
     print(f"  Windows VM directory    : {cfg.rollout_windows_vm_directory}")
     print(f"  Windows domain          : {cfg.rollout_windows_domain}")
 
-    if not cfg.assignments_file.is_file():
-        print(f"WARN: active assignments file does not exist: {cfg.assignments_file}")
-    if not cfg.classroom_assignments.is_file():
-        print(f"WARN: classroom host identity source does not exist: {cfg.classroom_assignments}")
+    for label, rows in (("Build selection", build), ("Rollout selection", deploy)):
+        print(f"  {label:24}: {len(rows)} VM(s) ({', '.join(row.vm for row in rows) or 'none'})")
+    print(f"  SSD staging             : all {len(active)} active school VM(s) (amd64; ignores selectors)")
+    if warnings:
+        for warning in warnings:
+            print(f"WARN: {warning}")
+    else:
+        print("  Windows assignments     : syntax OK (SID resolution at rollout)")
+    if not build:
+        print("WARN: no VMs selected for build")
+    if not deploy:
+        print("WARN: no VMs selected for rollout")
     if cfg.mode == "classroom":
         devices = validate_private_devices(cfg)
         counts: dict[str, int] = {}
@@ -103,8 +121,7 @@ def _config_check(cfg: AppConfig) -> int:
     if cfg.student_home_content is not None and not cfg.student_home_content.is_dir():
         print(f"WARN: student_home_content is not a directory: {cfg.student_home_content}")
     if cfg.mode == "lockdown":
-        rows = read_rollout_csv(cfg.lockdown_assignments, host_prefix=cfg.lockdown_prefix).active_rows()
-        for course in sorted({row.raw["course"] for row in rows}):
+        for course in sorted({row.raw["course"] for row in active}):
             repo = cfg.exam_source(course)
             if not (repo / ".git").exists():
                 print(f"WARN: configured lockdown repo is not currently available: {repo}")

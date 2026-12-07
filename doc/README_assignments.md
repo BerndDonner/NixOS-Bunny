@@ -10,7 +10,9 @@ Commit the encrypted change before building. `check-config` validates both
 lists, including matching IDs. The exact CSV header is
 `pcname,id,course,forgejo,full_name,email,windows_user`.
 The Windows login is the domain sAMAccountName (without the domain prefix);
-it is required for school rollout, not for private-device builds.
+it and the PC name are required for school staging/rollout, not for private-device
+builds. `check-config` checks their syntax and warns about missing mappings;
+the real SID is resolved on Windows.
 
 ## One-time initialization (on kitty or tracy)
 

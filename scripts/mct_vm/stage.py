@@ -11,6 +11,7 @@ from .artifacts import image_artifacts, verify_checksum_sidecar
 from .config import AppConfig, REPO_ROOT, SCRIPTS_ROOT
 from .csv_model import CsvDocument, CsvRow, require_fields, validate_identities
 from .private_devices import PrivateDevice, validate_private_devices
+from .windows_acl import validate_windows_rows
 
 
 @dataclass(frozen=True)
@@ -160,10 +161,12 @@ def _preflight_school_images(cfg: AppConfig, doc: CsvDocument) -> list[StagedIma
     if not rows:
         raise ValueError(f"No active VM rows found in {cfg.assignments_file}")
 
+    validate_windows_rows(rows, domain=cfg.rollout_windows_domain,
+                          root=cfg.rollout_windows_vm_directory,
+                          command="stage-rollout", required=True)
     source_dir = _artifact_dir(cfg, "amd64")
     staged: list[StagedImage] = []
     for row in rows:
-        require_fields(row, ["vm", "windows_user"], command="stage-rollout")
         artifacts = image_artifacts(row.vm)
         image = artifacts.compressed(source_dir)
         sidecar = artifacts.checksum(source_dir)

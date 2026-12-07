@@ -1,6 +1,8 @@
 """Configuration, assignment and Forgejo regression tests with synthetic data."""
 
 from dataclasses import replace
+from contextlib import redirect_stdout
+from io import StringIO
 import importlib.util
 import os
 from pathlib import Path
@@ -12,7 +14,7 @@ from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
-from mct_vm import artifacts, config, csv_model, private_devices, reset, runtime
+from mct_vm import artifacts, cli, config, csv_model, private_devices, reset, runtime, windows_acl
 
 spec = importlib.util.spec_from_file_location("exam", ROOT / "scripts/forgejo-exam.py")
 exam = importlib.util.module_from_spec(spec)
@@ -75,6 +77,36 @@ class WorkflowTests(unittest.TestCase):
         self.cfg.lockdown_assignments.write_text(HEADER + ROWS.replace("Alice", "Other"))
         with self.assertRaisesRegex(ValueError, "Identity mismatch"):
             csv_model.validate_identities(self.cfg)
+
+    def test_windows_mapping_validation_optional_for_builds(self):
+        rows = csv_model.read_rollout_csv(self.cfg.lockdown_assignments, host_prefix="sharky").active_rows()
+        opts = dict(domain="GBS", root=r"C:\MCT_VMS", command="test")
+        self.assertEqual(windows_acl.validate_windows_rows(rows, required=True, **opts), [])
+        rows[0].raw["windows_user"] = ""
+        self.assertEqual(len(windows_acl.validate_windows_rows(rows, required=False, **opts)), 1)
+        with self.assertRaisesRegex(ValueError, "missing required field"):
+            windows_acl.validate_windows_rows(rows, required=True, **opts)
+        for field, value in (("pcname", "PC/1"), ("windows_user", r"GBS\Alice")):
+            with self.subTest(field=field):
+                original = rows[0].raw[field]
+                rows[0].raw[field] = value
+                with self.assertRaisesRegex(ValueError, "sharky01"):
+                    windows_acl.validate_windows_rows(rows, required=False, **opts)
+                rows[0].raw[field] = original
+        with self.assertRaisesRegex(ValueError, "domain"):
+            windows_acl.validate_windows_rows([], required=False, **dict(opts, domain="GBS/invalid"))
+
+    def test_check_config_reports_effective_selections(self):
+        cfg = replace(self.cfg, mode="lockdown", arch="amd64", run=replace(
+            self.cfg.run, vms_include=("01",), rollout_include=("02",), rollout_exclude=()))
+        output = StringIO()
+        with patch.object(cli, "verify_provisioning_key_pair"), \
+             patch.object(cli, "forgejo_origin", return_value="https://example.invalid/course"), \
+             redirect_stdout(output):
+            self.assertEqual(cli._config_check(cfg), 0)
+        self.assertRegex(output.getvalue(), r"Build selection\s*: 1 VM\(s\) \(sharky01\)")
+        self.assertRegex(output.getvalue(), r"Rollout selection\s*: 1 VM\(s\) \(sharky02\)")
+        self.assertIn("all 2 active school VM(s)", output.getvalue())
 
     def test_selection_and_reset_isolation(self):
         with patch.object(config, "CONFIG_DIR", self.root):

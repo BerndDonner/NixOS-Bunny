@@ -12,6 +12,8 @@ import stat
 from dataclasses import dataclass
 from pathlib import Path
 
+from .csv_model import CsvRow, require_fields
+
 HELPER = Path(__file__).with_name('windows_acl.ps1')
 _HOST = re.compile(r'[A-Za-z0-9][A-Za-z0-9-]{0,62}\Z')
 _NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,62}\Z')
@@ -31,9 +33,38 @@ def validate_root(value: str) -> str:
     return value
 
 
+def validate_domain(domain: str) -> None:
+    if not _HOST.fullmatch(domain):
+        raise ValueError("Invalid Windows domain (use the domain name without a separator)")
+
+
 def validate_account(domain: str, user: str) -> None:
-    if not _HOST.fullmatch(domain) or not valid_name(user):
-        raise ValueError('Invalid Windows domain or account (use sAMAccountName without domain)')
+    validate_domain(domain)
+    if not valid_name(user):
+        raise ValueError("Invalid Windows account (use sAMAccountName without domain)")
+
+
+def validate_windows_rows(rows: list[CsvRow], *, domain: str, root: str,
+                          command: str, required: bool) -> list[str]:
+    """Check syntax without contacting Windows; missing mappings are optional for builds."""
+    validate_domain(domain)
+    validate_root(root)
+    warnings = []
+    for row in rows:
+        pc = row.raw.get("pcname", "").strip()
+        user = row.raw.get("windows_user", "").strip()
+        try:
+            if required:
+                require_fields(row, ["pcname", "windows_user"], command=command)
+            if pc:
+                Layout(pc, root, row.vm)
+            if user:
+                validate_account(domain, user)
+        except ValueError as exc:
+            raise ValueError(f"{command}: {row.vm} (row {row.line_no}): {exc}") from exc
+        if not pc or not user:
+            warnings.append(f"{row.vm}: missing PC or Windows account; school rollout unavailable")
+    return warnings
 
 
 def _call(action: str, *args: str) -> str:
