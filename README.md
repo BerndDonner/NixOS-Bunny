@@ -52,6 +52,33 @@ known classroom workaround remains: clone on a local drive and then move the
 complete repository to the network drive. Disabling automatic maintenance only
 reduces later surprise repack operations.
 
+## Teacher repository tools
+
+From the repository root (or invoke the scripts by path from elsewhere):
+
+```sh
+./scripts/pull-repos.py
+./scripts/make-chatgpt-bundle.py [output.zip]
+```
+
+Both tools handle this repository and the independent Git repositories directly
+under `repos/`. They require only Python 3 and Git.
+
+`pull-repos.py` fetches configured remotes and fast-forwards existing local
+branches to their remote upstreams where possible. Ahead branches are kept;
+branches without remote upstreams are skipped. Divergence, missing upstreams,
+blocked worktrees, and fetch failures are reported with a nonzero exit status;
+other branches/repositories are still processed where safe. No checkout, push,
+automatic merge commit, rebase or stash is performed. Run without concurrent
+Git operations on these repositories.
+
+`make-chatgpt-bundle.py` is independent of the pull tool and does not fetch.
+It exports one Git bundle per repository (all local branches plus HEAD, with
+reachable history), together with `GIT-STATE.txt`, into a ZIP. Remote-only refs,
+uncommitted changes and untracked files are not included. Historical committed
+content, including personal data, may be included: review before sharing.
+Run the pull tool first yourself if an up-to-date export is needed.
+
 ## Recovery aliases
 
 The global configuration keeps the teacher's fast recovery tools:
