@@ -105,7 +105,7 @@ exam_owner = "donner"
 host_prefix = "sharky"
 assignments = "rollout-sharky.sops.csv"
 # Local exam source per course. Commit all intended refs before building.
-source = "repos/MCT_AP26"
+source = "repos/SA1_{course}"
 
 [rollout]
 # Directory containing finished .vmdk.zst + .sha256 pairs when rollout runs.
