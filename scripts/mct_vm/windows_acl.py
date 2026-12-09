@@ -70,9 +70,16 @@ def validate_windows_rows(rows: list[CsvRow], *, domain: str, root: str,
 def _call(action: str, *args: str) -> str:
     if os.name != 'nt':
         raise RuntimeError('Secure rollout requires Windows PowerShell 5.1 on the teacher PC')
-    result = subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive',
-                             '-ExecutionPolicy', 'Bypass', '-File', str(HELPER), action, *args],
-                            capture_output=True, encoding='utf-8', errors='replace', timeout=120)
+    try:
+        result = subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive',
+                                 '-ExecutionPolicy', 'Bypass', '-File', str(HELPER), action, *args],
+                                capture_output=True, encoding='utf-8', errors='replace', timeout=120)
+    except subprocess.TimeoutExpired as exc:
+        # Keep diagnostics emitted before a stalled network operation.
+        stderr = exc.stderr or b''
+        if isinstance(stderr, bytes):
+            stderr = stderr.decode('utf-8', errors='replace')
+        raise RuntimeError(f'Windows ACL {action} timed out after {exc.timeout}s: {stderr.strip()}') from exc
     if result.returncode:
         raise RuntimeError(f'Windows ACL {action} failed: {result.stderr.strip()} {result.stdout.strip()}')
     return result.stdout.strip()

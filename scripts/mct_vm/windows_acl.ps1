@@ -12,9 +12,12 @@ $Users = 'S-1-5-32-545'
 Add-Type -Path (Join-Path $PSScriptRoot 'windows_security.cs')
 $TrustedInstaller = 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464'
 function SID($value) { [Security.Principal.SecurityIdentifier]::new($value) }
-function Get-ItemSafe($path) {
+function Get-ItemSafe($path, [switch]$Required) {
     try { $item = Get-Item -LiteralPath $path -Force -ErrorAction Stop }
-    catch [System.Management.Automation.ItemNotFoundException] { return $null }
+    catch [System.Management.Automation.ItemNotFoundException] {
+        if ($Required) { throw }
+        return $null
+    }
     if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Reparse point: $path" }
     return $item
 }
@@ -75,9 +78,43 @@ function Ensure-Directory($path,[string]$kind,[bool]$create) {
     if ($null -eq $item -or -not $item.PSIsContainer) { throw "Missing/non-directory: $path" }
     Assert-ACL $item $kind
 }
+function Write-ErrorDetails([System.Management.Automation.ErrorRecord]$record) {
+    [Console]::Error.WriteLine("ErrorId=$($record.FullyQualifiedErrorId); Category=$($record.CategoryInfo)")
+    for ($ex = $record.Exception; $null -ne $ex; $ex = $ex.InnerException) {
+        [Console]::Error.WriteLine(('{0}; HRESULT=0x{1:X8}; Message={2}' -f $ex.GetType().FullName,$ex.HResult,$ex.Message))
+    }
+    [Console]::Error.WriteLine("Position: $($record.InvocationInfo.PositionMessage)")
+    [Console]::Error.WriteLine("ScriptStackTrace: $($record.ScriptStackTrace)")
+}
 function Assert-Parent($path) {
-    $item = Get-ItemSafe $path
-    if ($null -eq $item -or -not $item.PSIsContainer) { throw "Invalid C$ root: $path" }
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    try {
+        # The share root is required, unlike not-yet-created child directories.
+        # Preserve ItemNotFoundException rather than replacing it with null.
+        $item = Get-ItemSafe $path -Required
+        if ($null -eq $item) { throw "Invalid C$ root (Get-Item returned null): $path" }
+        if (-not $item.PSIsContainer) {
+            throw "Invalid C$ root (Type=$($item.GetType().FullName); PSIsContainer=$($item.PSIsContainer); Attributes=$($item.Attributes)): $path"
+        }
+    } catch {
+        # Record the original failure before performing any further SMB access.
+        [Console]::Error.WriteLine("C$ root lookup failed: Action=$Action; Path=[$path]; ElapsedMs=$($timer.ElapsedMilliseconds)")
+        Write-ErrorDetails $_
+        try {
+            [Console]::Error.WriteLine("Context: Identity=$([Security.Principal.WindowsIdentity]::GetCurrent().Name); PSVersion=$($PSVersionTable.PSVersion); Is64BitProcess=$([Environment]::Is64BitProcess)")
+        } catch {
+            [Console]::Error.WriteLine("Context lookup failed: $_")
+        }
+        try {
+            $attributes = [IO.File]::GetAttributes($path)
+            [Console]::Error.WriteLine("Secondary .NET GetAttributes probe: OK; Attributes=$attributes")
+        } catch {
+            [Console]::Error.WriteLine("Secondary .NET GetAttributes probe: failed")
+            Write-ErrorDetails $_
+        }
+        # The secondary probe is diagnostic only: never resume the deployment.
+        throw
+    }
     $acl = $item.GetAccessControl()
     $trusted = @($Admin,$System,$TrustedInstaller)
     if ($acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -notin $trusted) { throw "Untrusted volume owner: $($acl.Sddl)" }
