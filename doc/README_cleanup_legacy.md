@@ -37,7 +37,12 @@ as a conservative baseline, not proof of past integrity. Unknown entries,
 unexpected VM IDs, lock directories, reparse points, unexpected hard links,
 different owners/ACLs and unexpected tool contents block file cleanup for
 the PC. Historical zstd versions or different legitimate owners can cause
-false positives; investigate rather than force-delete. Large images are
+false positives; investigate rather than force-delete. The observed inherited
+directory ACL variant with an inherit-only Authenticated Users ACE is accepted.
+An old VM image or its sidecars may be owned by the uniquely assigned Windows
+account resolved in the configured domain; this exception never applies to
+tools or directories. Historical sha256sum markers may include the exact image
+filename. Large images are
 not hashed; a valid marker or name is not proof of integrity. Unknown
 directories and reparse points are not traversed. A log under logs/ contains
 inventory, warnings, diagnostic metadata and actual deleted paths, with

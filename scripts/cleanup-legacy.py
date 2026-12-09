@@ -19,6 +19,7 @@ import re
 import stat
 import subprocess
 import sys
+import tomllib
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -41,6 +42,7 @@ class Target:
     pc: str
     names: set[str] = field(default_factory=set)
     vms: set[str] = field(default_factory=set)
+    accounts: dict[str, set[str]] = field(default_factory=dict)
 
     @property
     def label(self) -> str:
@@ -78,7 +80,11 @@ def targets_from_csvs(config: Path) -> list[Target]:
                     raise ValueError(f"{path}:{line}: invalid PC or ID")
                 target = targets.setdefault(pc.casefold(), Target(pc))
                 target.names.add(values["full_name"] or "(unnamed)")
-                target.vms.update({family + ident, "bunny" + ident + "-lockdown"})
+                vms = {family + ident, "bunny" + ident + "-lockdown"}
+                target.vms.update(vms)
+                account = values.get("windows_user", "").casefold()
+                for vm in vms:
+                    target.accounts.setdefault(vm, set()).add(account)
     if not targets:
         raise ValueError("No targets in the rollout CSVs")
     return list(targets.values())
@@ -224,7 +230,29 @@ def acl_info(path: Path) -> dict:
     )
 
 
-def acl_expected(acl: dict) -> bool:
+def assigned_account(target: Target, vm: str) -> str | None:
+    accounts = target.accounts.get(vm, set())
+    if len(accounts) != 1:
+        return None
+    account = next(iter(accounts))
+    return account if re.fullmatch(r"[a-z0-9][a-z0-9_.-]{0,62}", account) else None
+
+
+def resolve_student_sid(domain: str, account: str) -> str:
+    # Resolve the exact configured domain account, never an arbitrary file owner.
+    if not HOST.fullmatch(domain) or not re.fullmatch(r"[a-z0-9][a-z0-9_.-]{0,62}", account):
+        raise ValueError("Invalid Windows domain/account")
+    result = powershell(
+        "$a=[Security.Principal.NTAccount]::new(" + ps_quote(domain) + "," + ps_quote(account) + "); "
+        "$sid=$a.Translate([Security.Principal.SecurityIdentifier]).Value; "
+        "ConvertTo-Json -InputObject $sid -Compress"
+    )
+    if not isinstance(result, str) or not re.fullmatch(r"S-1-5-21-(?:[0-9]+-){3}[0-9]+", result):
+        raise ValueError("Expected an individual domain account SID")
+    return result
+
+
+def acl_expected(acl: dict, *, directory: bool = False, student_owner: str | None = None) -> bool:
     # Observed default inherited ACL on the school PCs. Ignore SYNCHRONIZE
     # (added by Windows to allow rules). Explicit or different ACLs need review.
     expected = {"S-1-5-18": 2032127, "S-1-5-32-544": 2032127,
@@ -232,11 +260,43 @@ def acl_expected(acl: dict) -> bool:
     owner = acl["owner"]
     current = acl["current"]
     owners = {"S-1-5-18", "S-1-5-32-544", current, current.rsplit("-", 1)[0] + "-512"}
-    return (owner in owners and not acl["protected"]
-            and {r["sid"] for r in acl["rules"]} == set(expected)
-            and all(r["allow"] and r["inherited"] and
-                    (r["rights"] & ~1048576) == (expected[r["sid"]] & ~1048576)
-                    for r in acl["rules"]))
+    if student_owner is not None and not directory:
+        owners.add(student_owner)
+        if owner == student_owner and any(r["inheritance"] != 0 or r["propagation"] != 0
+                                          for r in acl["rules"]):
+            return False
+    if owner not in owners or acl["protected"]:
+        return False
+
+    # C:\\ can also supply an inherited, inherit-only generic-rights ACE for
+    # Authenticated Users on directories (SD/GX/GW/GR). Accept exactly the
+    # observed variant, not arbitrary duplicate or extra ACEs.
+    base = []
+    extra = 0
+    for rule in acl["rules"]:
+        if not rule["allow"] or not rule["inherited"]:
+            return False
+        if (directory and rule["sid"] == "S-1-5-11"
+                and rule["rights"] == -536805376
+                and rule["inheritance"] == 3 and rule["propagation"] == 2):
+            extra += 1
+        else:
+            base.append(rule)
+    if extra > 1 or len(base) != len(expected) or {r["sid"] for r in base} != set(expected):
+        return False
+    if extra and any(r["inheritance"] != (0 if r["sid"] == "S-1-5-11" else 3)
+                     or r["propagation"] != 0 for r in base):
+        return False
+    return all((r["rights"] & ~1048576) == (expected[r["sid"]] & ~1048576) for r in base)
+
+
+def valid_sha256_marker(data: bytes, image_name: str) -> bool:
+    # Older rollouts retained the sha256sum filename; reject a different
+    # filename, path, extra record or oversized marker.
+    return len(data) <= 256 and re.fullmatch(
+        rb"[0-9a-fA-F]{64}(?:[ \t]+" + re.escape(image_name.encode("ascii")) + rb")?[ \t\r\n]*",
+        data,
+    ) is not None
 
 
 def sha256(path: Path) -> str:
@@ -261,10 +321,12 @@ def expected_script(path: Path, vm: str) -> bool:
     return path.read_bytes().replace(b"\r", b"").decode("ascii", "replace").splitlines() == lines
 
 
-def inventory(root: Path, target: Target, action: str, trusted_hash: str | None) -> tuple[list[Path], bool]:
+def inventory(root: Path, target: Target, action: str, trusted_hash: str | None,
+              domain: str) -> tuple[list[Path], bool]:
     """Inspect all root entries before selecting any deletions; never descend unknown dirs."""
     records: list[Path] = []
     ok = True
+    resolved: dict[str, str | None] = {}
 
     def inspect(path: Path, location: str) -> None:
         nonlocal ok
@@ -280,7 +342,22 @@ def inventory(root: Path, target: Target, action: str, trusted_hash: str | None)
             reasons.append("unexpected hard-link count")
         else:
             info["acl"] = acl_info(path)
-            if not acl_expected(info["acl"]):
+            acl = info["acl"]
+            image = IMAGE.fullmatch(name) if location == "entry" and not is_dir else None
+            student_owner = None
+            if (image and image[1] in target.vms
+                    and not acl_expected(acl, directory=is_dir)):
+                account = assigned_account(target, image[1])
+                if account is not None:
+                    if account not in resolved:
+                        try:
+                            resolved[account] = resolve_student_sid(domain, account)
+                        except Exception as exc:
+                            LOG.warning("%s: could not resolve assigned account %s: %s",
+                                        target.label, account, exc)
+                            resolved[account] = None
+                    student_owner = resolved[account]
+            if not acl_expected(acl, directory=is_dir, student_owner=student_owner):
                 reasons.append("ACL or owner differs from observed legacy baseline")
             if location == "root":
                 if not is_dir:
@@ -293,7 +370,7 @@ def inventory(root: Path, target: Target, action: str, trusted_hash: str | None)
                     reasons.append("VMware lock present; shut VM down and inspect")
                 elif image and not is_dir and image[1] in target.vms:
                     if name.endswith(".sha256") and (info["size"] > 256 or
-                            not re.fullmatch(rb"[0-9a-fA-F]{64}\s*", path.read_bytes())):
+                            not valid_sha256_marker(path.read_bytes(), name.removesuffix(".sha256"))):
                         reasons.append("invalid SHA256 marker")
                 else:
                     reasons.append("unknown legacy entry or VM not assigned to this PC")
@@ -380,6 +457,17 @@ def main() -> int:
                                   logging.FileHandler(logfile, encoding="utf-8")])
     LOG.info("%s %s: %s PCs; log %s", "APPLY" if args.apply else "DRY RUN", args.action, len(targets), logfile)
     LOG.info("Maintenance window required: no student sessions, old VMs or concurrent rollouts.")
+    domain = ""
+    if args.action != "tasks":
+        try:
+            with (SCRIPTS / "config" / "config.toml").open("rb") as stream:
+                config = tomllib.load(stream)
+            # Locate the same configured Windows domain as the rollout.
+            domain = config["rollout"]["windows_domain"]
+            if not isinstance(domain, str) or not HOST.fullmatch(domain):
+                raise ValueError("Invalid windows_domain")
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            parser.error(f"Cannot read Windows domain: {exc}")
     trusted = SCRIPTS / "tools" / "zstd.exe"
     trusted_hash = sha256(trusted) if args.action != "tasks" and trusted.is_file() else None
     good, failed = [], set()
@@ -400,7 +488,7 @@ def main() -> int:
                 if not share.is_dir():
                     raise RuntimeError("Administrative share inaccessible")
                 root = share / "Virtual_Machines"
-                paths, ok = inventory(root, target, args.action, trusted_hash)
+                paths, ok = inventory(root, target, args.action, trusted_hash, domain)
                 if not ok:
                     raise RuntimeError("Unexpected legacy contents; manual review required; no files deleted")
                 if not paths:
