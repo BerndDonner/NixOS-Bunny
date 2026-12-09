@@ -54,11 +54,12 @@ windows_vm_directory = 'C:\MCT_VMS'
 windows_domain = "GBS"
 ```
 
-`stage-rollout` always stages **all active school VMs**; `[run].vms_include` /
-`vms_exclude` are intentionally ignored. The root `images/` set is always the
-amd64 Windows school rollout. In classroom mode, `private-devices.csv` is also
-resolved against the configured classroom assignments and a self-contained `private/` tree is staged
-with the required amd64/arm64 artifacts.
+`stage-rollout` stages the school VMs selected by `[run].vms_include` /
+`vms_exclude`. The root `images/` set always uses amd64 Windows school images.
+In classroom mode, `private-devices.csv` is resolved against the classroom
+assignments and a self-contained `private/` tree is staged with the required
+amd64/arm64 artifacts for the same selected students. Every selected artifact
+must exist and pass its checksum before the SSD is modified.
 
 ```text
 ./scripts/mct-vm.py stage-rollout
@@ -87,14 +88,19 @@ python scripts\mct-vm.py rollout
 ```
 
 Before contacting any classroom PC, rollout requires `ROLLOUT-STAGED.txt`
-with matching mode, architecture and active image count, and the complete
-active school image/sidecar set. A partial or interrupted stage is rejected,
-including in emergency and dry-run modes. Selected sidecars are parsed before
+with matching mode, architecture, image count and exact staged VM names. The
+image directory must contain exactly the recorded image/sidecar pairs. The
+rollout selection must be a subset of that set. An incomplete or interrupted
+stage is rejected, including in emergency and dry-run modes. An older marker
+without the VM list requires a fresh stage. Selected sidecars are parsed before
 deployment; the normal remote checksum verification is unchanged. A PC that
 fails the reachability check is an error.
 
 For a test run set `run.dry_run = true`. `run.rollout_include` and
-`run.rollout_exclude` select target rows. To ignore an existing remote SHA
+`run.rollout_exclude` select target rows and may be changed on the SSD without
+restaging, provided all selected VMs are present. For example, stage `I3A` with
+`vms_include = ["I3A"]`, deploy a pilot with `rollout_include = ["00"]` (if
+that VM is in I3A), then change it on the SSD to `["I3A"]`. To ignore an existing remote SHA
 marker and redeploy, set `run.redeploy_even_if_current = true` temporarily.
 
 Normal rollout copies the compressed image, verifies its SHA256 on the target,

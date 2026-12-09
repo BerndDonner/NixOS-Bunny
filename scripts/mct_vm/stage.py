@@ -11,6 +11,7 @@ from .artifacts import image_artifacts, verify_checksum_sidecar
 from .config import AppConfig, REPO_ROOT, SCRIPTS_ROOT
 from .csv_model import CsvDocument, CsvRow, require_fields, validate_identities
 from .private_devices import PrivateDevice, validate_private_devices
+from .selection import select_rows
 from .windows_acl import validate_windows_rows
 
 
@@ -117,8 +118,8 @@ def _copy_deployment_files(destination: Path, sources: list[tuple[Path, Path]]) 
         shutil.copy2(source, target)
 
 
-def validate_staged_medium(cfg: AppConfig, active_rows: list[CsvRow]) -> None:
-    """Require a completed stage and the complete active school image set."""
+def validate_staged_medium(cfg: AppConfig, active_rows: list[CsvRow], rollout_rows: list[CsvRow]) -> None:
+    """Require a completed stage containing the entire requested rollout."""
     stamp = REPO_ROOT / _STAMP
     hint = "Run stage-rollout again on the preparation host."
     if not stamp.is_file() or stamp.is_symlink():
@@ -134,32 +135,42 @@ def validate_staged_medium(cfg: AppConfig, active_rows: list[CsvRow]) -> None:
         if not sep or not key or key in fields:
             raise ValueError(f"Invalid rollout completion marker: {stamp}. {hint}")
         fields[key] = value
-    expected = {"mode": cfg.mode, "school_arch": "amd64", "school_images": str(len(active_rows))}
-    if not active_rows or any(fields.get(key) != value for key, value in expected.items()):
-        raise ValueError(f"Rollout completion marker does not match the active school set: {stamp}. {hint}")
+    names = fields.get("school_vms", "").split(",")
+    staged_vms = set(names)
+    active_vms = {row.vm for row in active_rows}
+    expected = {"mode": cfg.mode, "school_arch": "amd64", "school_images": str(len(names))}
+    if (not all(names) or len(names) != len(staged_vms) or not staged_vms <= active_vms
+            or any(fields.get(key) != value for key, value in expected.items())):
+        raise ValueError(f"Invalid staged school VM set in completion marker: {stamp}. {hint}")
     image_dir = REPO_ROOT / "images"
     if cfg.rollout_prepared_images_dir != image_dir or not image_dir.is_dir() or image_dir.is_symlink():
         raise ValueError(f"Expected the staged school image directory: {image_dir}. {hint}")
-    wanted = {name for row in active_rows for name in (
-        image_artifacts(row.vm).compressed_name, image_artifacts(row.vm).checksum_name,
+    wanted = {name for vm in staged_vms for name in (
+        image_artifacts(vm).compressed_name, image_artifacts(vm).checksum_name,
     )}
     entries = list(image_dir.iterdir())
     if {entry.name for entry in entries} != wanted or any(
         not entry.is_file() or entry.is_symlink() for entry in entries
     ):
         raise ValueError(f"Incomplete or unexpected staged school image set: {image_dir}. {hint}")
+    missing = {row.vm for row in rollout_rows} - staged_vms
+    if missing:
+        raise ValueError(f"Selected rollout VMs not staged: {', '.join(sorted(missing))}. {hint}")
 
 
 def _artifact_dir(cfg: AppConfig, arch: str) -> Path:
     return cfg.vm_images_root / arch / cfg.golden_image.stem
 
 
+def selected_stage_rows(cfg: AppConfig, rows: list[CsvRow]) -> list[CsvRow]:
+    # The school medium is always amd64; build architecture does not narrow it.
+    return select_rows(rows, include=cfg.run.vms_include, exclude=cfg.run.vms_exclude)
+
+
 def _preflight_school_images(cfg: AppConfig, doc: CsvDocument) -> list[StagedImage]:
-    # The actual classroom rollout always targets Windows/amd64 school PCs,
-    # independent of which architecture happened to be built most recently.
-    rows = doc.active_rows()
+    rows = selected_stage_rows(cfg, doc.active_rows())
     if not rows:
-        raise ValueError(f"No active VM rows found in {cfg.assignments_file}")
+        raise ValueError(f"No school VMs selected for staging in {cfg.assignments_file}")
 
     validate_windows_rows(rows, domain=cfg.rollout_windows_domain,
                           root=cfg.rollout_windows_vm_directory,
@@ -198,11 +209,13 @@ def _preflight_private_images(cfg: AppConfig, classroom_doc: CsvDocument) -> lis
         return []
 
     devices = validate_private_devices(cfg)
-    classroom = classroom_doc.active_rows()
+    classroom = selected_stage_rows(cfg, classroom_doc.active_rows())
     rows_by_vm = {row.vm: row for row in classroom}
 
     result: list[PrivateStagedImage] = []
     for device in devices:
+        if device.vm not in rows_by_vm:
+            continue
         student = rows_by_vm[device.vm]
         require_fields(
             student,
@@ -400,7 +413,7 @@ def stage_rollout(cfg: AppConfig) -> int:
             "Place zstd.exe there before staging the SSD."
         )
 
-    print("Preflight: verifying all school deployment images and sidecar checksums...")
+    print("Preflight: verifying selected school deployment images and sidecar checksums...")
     classroom_doc, lockdown_doc = validate_identities(cfg)
     school_images = _preflight_school_images(cfg, classroom_doc if cfg.mode == "classroom" else lockdown_doc)
     print(f"School preflight OK: {len(school_images)} image(s)")
@@ -411,8 +424,7 @@ def stage_rollout(cfg: AppConfig) -> int:
 
     print(f"Rollout staging destination: {destination}")
     print(
-        "[run].vms_include/vms_exclude are intentionally ignored by stage-rollout; "
-        "the SSD contains the complete active school set and all private-devices.csv entries."
+        "SSD staging selection: " + ", ".join(item.vm for item in school_images)
     )
 
     if cfg.run.dry_run:
@@ -477,6 +489,7 @@ def stage_rollout(cfg: AppConfig) -> int:
                 f"mode={cfg.mode}",
                 "school_arch=amd64",
                 f"school_images={len(school_images)}",
+                "school_vms=" + ",".join(sorted(item.vm for item in school_images)),
                 f"private_profiles={len(private_images)}",
                 "run=python scripts\\mct-vm.py rollout",
                 "",

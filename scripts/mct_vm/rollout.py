@@ -645,12 +645,12 @@ def rollout_images(cfg: AppConfig) -> int:
     try:
         doc = read_rollout_csv(cfg.assignments_file, host_prefix=cfg.host_prefix)
         active_rows = doc.active_rows()
-        validate_staged_medium(cfg, active_rows)
         rollout_rows = select_rows(
             active_rows,
             include=cfg.run.rollout_include,
             exclude=cfg.run.rollout_exclude,
         )
+        validate_staged_medium(cfg, active_rows, rollout_rows)
 
         log(
             "INFO",

@@ -21,7 +21,7 @@ from .private_devices import active_build_rows, validate_private_devices
 from .selection import select_rows
 from .windows_acl import validate_windows_rows
 from .runtime import verify_provisioning_key_pair
-from .stage import stage_rollout
+from .stage import selected_stage_rows, stage_rollout
 
 
 SSH_SETUP_COMMANDS = {"build-golden", "finalize-golden", "build-vms"}
@@ -91,9 +91,13 @@ def _config_check(cfg: AppConfig) -> int:
     print(f"  Windows VM directory    : {cfg.rollout_windows_vm_directory}")
     print(f"  Windows domain          : {cfg.rollout_windows_domain}")
 
-    for label, rows in (("Build selection", build), ("Rollout selection", deploy)):
+    staged = selected_stage_rows(cfg, active)
+    print(f"  Active school VMs       : {len(active)}")
+    for label, rows in (("Build selection", build), ("SSD staging selection", staged), ("Rollout selection", deploy)):
         print(f"  {label:24}: {len(rows)} VM(s) ({', '.join(row.vm for row in rows) or 'none'})")
-    print(f"  SSD staging             : all {len(active)} active school VM(s) (amd64; ignores selectors)")
+    missing = {row.vm for row in deploy} - {row.vm for row in staged}
+    if missing:
+        print(f"WARN: rollout selection outside staging selection: {', '.join(sorted(missing))}")
     if warnings:
         for warning in warnings:
             print(f"WARN: {warning}")
@@ -106,7 +110,10 @@ def _config_check(cfg: AppConfig) -> int:
     if cfg.mode == "classroom":
         devices = validate_private_devices(cfg)
         counts: dict[str, int] = {}
+        staged_vms = {row.vm for row in staged}
         for device in devices:
+            if device.vm not in staged_vms:
+                continue
             counts[device.profile] = counts.get(device.profile, 0) + 1
         if counts:
             rendered = ", ".join(f"{profile}={counts[profile]}" for profile in sorted(counts))
@@ -121,7 +128,7 @@ def _config_check(cfg: AppConfig) -> int:
     if cfg.student_home_content is not None and not cfg.student_home_content.is_dir():
         print(f"WARN: student_home_content is not a directory: {cfg.student_home_content}")
     if cfg.mode == "lockdown":
-        for course in sorted({row.raw["course"] for row in active}):
+        for course in sorted({row.raw["course"] for row in build}):
             repo = cfg.exam_source(course)
             if not (repo / ".git").exists():
                 print(f"WARN: configured lockdown repo is not currently available: {repo}")

@@ -114,7 +114,7 @@ prepared_images_dir = "images"
 # Dedicated directory on the mounted rollout SSD. stage-rollout replaces its
 # generated image set and copies only deployment files. The
 # root images/ directory remains the amd64 school rollout; private/ is a fully
-# self-contained copy of all private-device artifacts across amd64 and arm64.
+# self-contained copy of selected students' private-device artifacts across amd64 and arm64.
 staging_dir = "/run/media/bernd/Extreme SSD/rollout_I3A_SA1"
 
 # Target directory on the Windows classroom PCs.
@@ -127,12 +127,15 @@ windows_domain = "GBS"
 # ============================================================================
 
 [run]
-# Select rows for build-vms, build-rollout-images and the corresponding reset
-# commands. Matching is case-insensitive against CSV fields and full-name words.
+# Select rows for build-vms, build-rollout-images, corresponding reset commands
+# and stage-rollout. Staging uses amd64 school images and selected private profiles
+# regardless of build architecture. Matching is case-insensitive against CSV
+# fields and full-name words.
 vms_include = ["00"]
 vms_exclude = []
 
-# Separate selectors used only by Windows rollout.
+# Separate selectors used only by Windows rollout. Must select a subset of the
+# staged school VM set; may be changed on the SSD after staging.
 rollout_include = ["00"]
 rollout_exclude = []
 

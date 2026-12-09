@@ -106,7 +106,9 @@ class WorkflowTests(unittest.TestCase):
             self.assertEqual(cli._config_check(cfg), 0)
         self.assertRegex(output.getvalue(), r"Build selection\s*: 1 VM\(s\) \(sharky01\)")
         self.assertRegex(output.getvalue(), r"Rollout selection\s*: 1 VM\(s\) \(sharky02\)")
-        self.assertIn("all 2 active school VM(s)", output.getvalue())
+        self.assertRegex(output.getvalue(), r"SSD staging selection\s*: 1 VM\(s\) \(sharky01\)")
+        self.assertIn("rollout selection outside staging selection: sharky02", output.getvalue())
+        self.assertNotIn("SA1_E3A", output.getvalue())
 
     def test_selection_and_reset_isolation(self):
         with patch.object(config, "CONFIG_DIR", self.root):

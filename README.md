@@ -494,14 +494,17 @@ again as appropriate.
 ./scripts/mct-vm.py rollout
 ```
 
-`stage-rollout` verifies every active school image/sidecar pair and rebuilds the
-staged SSD. The root `images/` remains a complete amd64 Windows school rollout.
+`stage-rollout` verifies every selected school image/sidecar pair and rebuilds the
+staged SSD. The root `images/` contains the school VMs selected by `vms_include` /
+`vms_exclude`, using amd64 artifacts regardless of the current build architecture.
 For classroom mode it also creates a fully self-contained `private/` area from
-`private-devices.csv`: private Windows uses VMDK.ZST, private Linux uses
+`private-devices.csv` for the same selected students: private Windows uses VMDK.ZST, private Linux uses
 QCOW2.ZST and Apple-Silicon macOS uses ARM64 VMDK.ZST. Duplicate VMDKs between
 the school and private areas are intentional. Student `INFO.txt` files point to
-the correct image. `vms_include` / `vms_exclude` are deliberately ignored while
-staging so a pilot filter cannot silently produce an incomplete medium. Only deployment files are copied; unexpected entries in the staging root or
+the correct image. The completion marker records the exact staged school VM set.
+`rollout_include` / `rollout_exclude` may select any subset of that set; requests
+for unstaged VMs fail before deployment. Only deployment files are copied;
+unexpected entries in the staging root or
 image directory are rejected. Use a clean dedicated directory. `rollout` itself remains amd64 Windows
 school deployment only.
 
