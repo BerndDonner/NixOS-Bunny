@@ -22,6 +22,7 @@
         flakeLockPath = ./flake.lock;
         symbol = "🐍";
         pythonVersion = pkgs.python3;
+        secretSets = [ "forgejo" ];
 
         # qemu/qemu-img intentionally come from the host so the management
         # shell does not shadow a deliberately selected host QEMU version.
