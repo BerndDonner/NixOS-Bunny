@@ -79,7 +79,7 @@ class PipelineTests(unittest.TestCase):
                                    preparation_host_key=None, provisioning_public_key=None)
         self.handlers = {name: Mock(return_value=0) for name in (
             "_config_check", "edit_assignments", "build_golden", "manual_golden", "finalize_golden",
-            "build_vms", "build_rollout_images", "stage_rollout", "rollout_images",
+            "build_vms", "build_rollout_images", "stage_rollout", "rollout_images", "emergency_acl",
             "reset_golden", "reset_finalized_golden", "reset_vms", "reset_rollout_images")}
 
     def run_command(self, command):
