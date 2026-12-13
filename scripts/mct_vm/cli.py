@@ -88,8 +88,10 @@ def _config_check(cfg: AppConfig) -> int:
     print(f"  active host prefix      : {cfg.host_prefix}")
     print(f"  lockdown source         : {cfg.lockdown_source}")
     print(f"  learning path            : {cfg.learning_path}")
-    print(f"  rollout image source    : {cfg.rollout_prepared_images_dir}")
-    print(f"  rollout staging dir     : {cfg.rollout_staging_dir or '(not configured)'}")
+    print(f"  SSD staging source      : {cfg.rollout_staging_source_dir}")
+    print(f"  SSD staging root        : {cfg.rollout_staging_dir or '(not configured)'}")
+    if cfg.rollout_staging_dir is not None:
+        print(f"  SSD staging target      : {cfg.rollout_staging_dir / 'images'}")
     print(f"  Windows VM directory    : {cfg.rollout_windows_vm_directory}")
     print(f"  Windows domain          : {cfg.rollout_windows_domain}")
 

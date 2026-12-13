@@ -75,7 +75,6 @@ class AppConfig:
     classroom_assignments: Path
     lockdown_assignments: Path
     lockdown_source: str
-    rollout_prepared_images_dir: Path
     rollout_staging_dir: Path | None
     rollout_windows_vm_directory: str
     rollout_windows_domain: str
@@ -156,7 +155,20 @@ class AppConfig:
     @property
     def vm_artifacts_dir(self) -> Path:
         """Derived per-VM artifacts for the active golden lineage."""
-        return self.vm_images_dir / self.golden_image.stem
+        return self.vm_artifacts_dir_for(self.arch)
+
+    def vm_artifacts_dir_for(self, arch: str) -> Path:
+        return self.vm_images_root / arch / self.golden_image.stem
+
+    @property
+    def rollout_staging_source_dir(self) -> Path:
+        """School staging always uses the amd64 golden lineage."""
+        return self.vm_artifacts_dir_for("amd64")
+
+    @property
+    def rollout_prepared_images_dir(self) -> Path:
+        """School images beside the deployment scripts on the staged SSD."""
+        return REPO_ROOT / "images"
 
     @property
     def provisioning_public_key(self) -> Path:
@@ -256,7 +268,7 @@ def load_config(path: Path = CONFIG_PATH) -> AppConfig:
     rollout = _table(
         data,
         "rollout",
-        {"prepared_images_dir", "staging_dir", "windows_vm_directory", "windows_domain"},
+        {"staging_dir", "windows_vm_directory", "windows_domain"},
     )
     run = _table(
         data,
@@ -333,9 +345,6 @@ def load_config(path: Path = CONFIG_PATH) -> AppConfig:
         classroom_assignments=classroom_assignments,
         lockdown_assignments=lockdown_assignments,
         lockdown_source=_required_str(lockdown, "source", "lockdown"),
-        rollout_prepared_images_dir=_path(
-            _required_str(rollout, "prepared_images_dir", "rollout")
-        ),
         rollout_staging_dir=_path(staging_raw) if staging_raw else None,
         rollout_windows_vm_directory=_required_str(
             rollout, "windows_vm_directory", "rollout"

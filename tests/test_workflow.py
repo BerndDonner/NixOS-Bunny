@@ -97,7 +97,8 @@ class WorkflowTests(unittest.TestCase):
             windows_acl.validate_windows_rows([], required=False, **dict(opts, domain="GBS/invalid"))
 
     def test_check_config_reports_effective_selections(self):
-        cfg = replace(self.cfg, mode="lockdown", arch="amd64", run=replace(
+        cfg = replace(self.cfg, mode="lockdown", arch="arm64", vm_images_root=self.root / "vms",
+                      rollout_staging_dir=self.root / "ssd", run=replace(
             self.cfg.run, vms_include=("01",), rollout_include=("02",), rollout_exclude=()))
         output = StringIO()
         with patch.object(cli, "verify_provisioning_key_pair"), \
@@ -109,6 +110,21 @@ class WorkflowTests(unittest.TestCase):
         self.assertRegex(output.getvalue(), r"SSD staging selection\s*: 1 VM\(s\) \(sharky01\)")
         self.assertIn("rollout selection outside staging selection: sharky02", output.getvalue())
         self.assertNotIn("SA1_E3A", output.getvalue())
+        paths = {key.strip(): value.strip() for line in output.getvalue().splitlines()
+                 if line.startswith("  ") and ":" in line for key, value in [line.split(":", 1)]}
+        self.assertEqual(paths["SSD staging source"], str(self.root / "vms" / "amd64" / cfg.golden_image.stem))
+        self.assertEqual(paths["SSD staging root"], str(self.root / "ssd"))
+        self.assertEqual(paths["SSD staging target"], str(self.root / "ssd" / "images"))
+        self.assertNotIn("rollout image source", output.getvalue())
+
+    def test_rollout_image_path_is_derived_not_configured(self):
+        cfg = config.load_config()
+        self.assertEqual(cfg.rollout_prepared_images_dir, ROOT / "images")
+        text = config.CONFIG_PATH.read_text()
+        old_config = self.root / "config.toml"
+        old_config.write_text(text.replace("[rollout]", '[rollout]\nprepared_images_dir = "images"'))
+        with self.assertRaisesRegex(ValueError, r"unknown key\(s\) in \[rollout\]: prepared_images_dir"):
+            config.load_config(old_config)
 
     def test_selection_and_reset_isolation(self):
         with patch.object(config, "CONFIG_DIR", self.root):

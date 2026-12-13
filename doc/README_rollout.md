@@ -48,14 +48,20 @@ Configure a dedicated directory on the mounted SSD:
 
 ```toml
 [rollout]
-prepared_images_dir = "images"
 staging_dir = "/run/media/bernd/MCT-ROLLOUT/NixOS-Bunny"
 windows_vm_directory = 'C:\MCT_VMS'
 windows_domain = "GBS"
 ```
 
 `stage-rollout` stages the school VMs selected by `[run].vms_include` /
-`vms_exclude`. The root `images/` set always uses amd64 Windows school images.
+`vms_exclude`. School images are read from
+`<vm_images_root>/amd64/<golden-stem>/` and copied to `<staging_dir>/images/`,
+regardless of the current build architecture. `check-config` reports these
+school staging paths. On the staged SSD, `rollout` derives the image source
+from the directory containing the deployment tree; it always uses its root
+`images/` directory. There is no `images/` directory needed in the development
+repository and no separate configuration key for this path. When updating an
+older rollout medium, restage it so that its scripts and configuration match.
 In classroom mode, `private-devices.csv` is resolved against the classroom
 assignments and a self-contained `private/` tree is staged with the required
 amd64/arm64 artifacts for the same selected students. Every selected artifact

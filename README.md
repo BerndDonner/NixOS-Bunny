@@ -529,8 +529,11 @@ again as appropriate.
 ```
 
 `stage-rollout` verifies every selected school image/sidecar pair and rebuilds the
-staged SSD. The root `images/` contains the school VMs selected by `vms_include` /
-`vms_exclude`, using amd64 artifacts regardless of the current build architecture.
+staged SSD. School artifacts are copied from
+`<vm_images_root>/amd64/<golden-stem>/` to `<staging_dir>/images/`, as reported
+by `check-config`. The SSD's root `images/` contains the school VMs selected by
+`vms_include` / `vms_exclude`, regardless of the current build architecture.
+`rollout` derives this directory from the staged deployment tree.
 For classroom mode it also creates a fully self-contained `private/` area from
 `private-devices.csv` for the same selected students: private Windows uses VMDK.ZST, private Linux uses
 QCOW2.ZST and Apple-Silicon macOS uses ARM64 VMDK.ZST. Duplicate VMDKs between

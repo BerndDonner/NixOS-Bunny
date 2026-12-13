@@ -2,6 +2,7 @@ import subprocess
 from dataclasses import replace
 import sys
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -37,6 +38,15 @@ class StageTests(unittest.TestCase):
                                     cwd=destination, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn("stage-rollout", result.stdout)
+            # The copied package derives its own image source, independent of cwd.
+            result = subprocess.run(
+                [sys.executable, "-c", "import sys; from pathlib import Path; "
+                 "sys.path.insert(0, sys.argv[1]); from mct_vm.config import load_config; "
+                 "print(load_config().rollout_prepared_images_dir)", str(destination / "scripts")],
+                cwd=root, capture_output=True, text=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(Path(result.stdout.strip()), destination / "images")
 
     def test_unknown_existing_entries_are_rejected_without_deletion(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -64,14 +74,14 @@ class StageTests(unittest.TestCase):
             rows = [csv_model.CsvRow(2, {"vm": "sharky00"}, False),
                     csv_model.CsvRow(3, {"vm": "sharky01"}, False),
                     csv_model.CsvRow(4, {"vm": "sharky02"}, False)]
-            cfg = Mock(mode="lockdown", rollout_prepared_images_dir=images)
+            cfg = replace(config.load_config(), mode="lockdown")
             stamp = root / "ROLLOUT-STAGED.txt"
             valid = ("NixOS-Bunny rollout medium\nmode=lockdown\nschool_arch=amd64\n"
                      "school_images=2\nschool_vms=sharky00,sharky01\n")
             for row in rows[:2]:
                 for suffix in (".vmdk.zst", ".vmdk.zst.sha256"):
                     (images / (row.vm + suffix)).touch()
-            with patch.object(stage, "REPO_ROOT", root):
+            with patch.object(stage, "REPO_ROOT", root), patch.object(config, "REPO_ROOT", root):
                 with self.assertRaisesRegex(ValueError, "Missing rollout completion marker"):
                     stage.validate_staged_medium(cfg, rows, rows[:1])
                 for invalid in (valid.replace("lockdown", "classroom"), valid.replace("=2", "=1"),
@@ -93,6 +103,13 @@ class StageTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "Incomplete or unexpected"):
                     stage.validate_staged_medium(cfg, rows, rows[:1])
                 unexpected.unlink()
+                actual_images = root / "actual-images"
+                images.rename(actual_images)
+                images.symlink_to(actual_images, target_is_directory=True)
+                with self.assertRaisesRegex(ValueError, "Expected the staged school image directory"):
+                    stage.validate_staged_medium(cfg, rows, rows[:1])
+                images.unlink()
+                actual_images.rename(images)
                 (images / "sharky01.vmdk.zst.sha256").unlink()
                 with self.assertRaisesRegex(ValueError, "Incomplete or unexpected"):
                     stage.validate_staged_medium(cfg, rows, rows[:1])
@@ -124,9 +141,16 @@ class StageTests(unittest.TestCase):
             ssd = cfg.rollout_staging_dir
             self.assertEqual((ssd / "scripts/config/rollout-sharky.csv").read_text(), csv_text)
             self.assertIn("school_vms=sharky00,sharky01", (ssd / "ROLLOUT-STAGED.txt").read_text())
-            staged = replace(cfg, lockdown_assignments=ssd / "scripts/config/rollout-sharky.csv",
-                             rollout_prepared_images_dir=ssd / "images", logs_dir=ssd / "logs")
-            with patch.object(stage, "REPO_ROOT", ssd), patch.object(rollout, "deploy_one") as deploy:
+            staged_config = ssd / "scripts/config/config.toml"
+            rollout_table = tomllib.loads(staged_config.read_text())["rollout"]
+            self.assertNotIn("prepared_images_dir", rollout_table)
+            self.assertEqual(rollout_table["staging_dir"], "")
+            staged = replace(config.load_config(staged_config), logs_dir=ssd / "logs", run=cfg.run)
+            self.assertIsNone(staged.rollout_staging_dir)
+            self.assertEqual(staged.lockdown_assignments, ssd / "scripts/config/rollout-sharky.csv")
+            with patch.object(stage, "REPO_ROOT", ssd), patch.object(config, "REPO_ROOT", ssd), \
+                 patch.object(rollout, "deploy_one") as deploy:
+                self.assertEqual(staged.rollout_prepared_images_dir, ssd / "images")
                 self.assertEqual(rollout.rollout_images(staged), 0)
                 self.assertEqual([c.kwargs["vm"] for c in deploy.call_args_list], ["sharky00"])
                 deploy.reset_mock()
@@ -166,6 +190,8 @@ class StageTests(unittest.TestCase):
                 school = stage._preflight_school_images(cfg, doc)
                 private = stage._preflight_private_images(cfg, doc)
             self.assertEqual([item.vm for item in school], ["bunny00"])
+            self.assertEqual(school[0].image.parent, root / "vms" / "amd64" / cfg.golden_image.stem)
+            self.assertEqual(cfg.rollout_staging_source_dir, school[0].image.parent)
             self.assertEqual({(item.device.vm, item.arch, item.image.name) for item in private},
                              {("bunny00", "arm64", "bunny00.vmdk.zst"), ("bunny00", "amd64", "bunny00.qcow2.zst")})
             self.assertEqual(verify.call_count, 3)

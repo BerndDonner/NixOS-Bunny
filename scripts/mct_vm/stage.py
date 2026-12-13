@@ -142,8 +142,8 @@ def validate_staged_medium(cfg: AppConfig, active_rows: list[CsvRow], rollout_ro
     if (not all(names) or len(names) != len(staged_vms) or not staged_vms <= active_vms
             or any(fields.get(key) != value for key, value in expected.items())):
         raise ValueError(f"Invalid staged school VM set in completion marker: {stamp}. {hint}")
-    image_dir = REPO_ROOT / "images"
-    if cfg.rollout_prepared_images_dir != image_dir or not image_dir.is_dir() or image_dir.is_symlink():
+    image_dir = cfg.rollout_prepared_images_dir
+    if not image_dir.is_dir() or image_dir.is_symlink():
         raise ValueError(f"Expected the staged school image directory: {image_dir}. {hint}")
     wanted = {name for vm in staged_vms for name in (
         image_artifacts(vm).compressed_name, image_artifacts(vm).checksum_name,
@@ -156,10 +156,6 @@ def validate_staged_medium(cfg: AppConfig, active_rows: list[CsvRow], rollout_ro
     missing = {row.vm for row in rollout_rows} - staged_vms
     if missing:
         raise ValueError(f"Selected rollout VMs not staged: {', '.join(sorted(missing))}. {hint}")
-
-
-def _artifact_dir(cfg: AppConfig, arch: str) -> Path:
-    return cfg.vm_images_root / arch / cfg.golden_image.stem
 
 
 def selected_stage_rows(cfg: AppConfig, rows: list[CsvRow]) -> list[CsvRow]:
@@ -175,7 +171,7 @@ def _preflight_school_images(cfg: AppConfig, doc: CsvDocument) -> list[StagedIma
     validate_windows_rows(rows, domain=cfg.rollout_windows_domain,
                           root=cfg.rollout_windows_vm_directory,
                           command="stage-rollout", required=True)
-    source_dir = _artifact_dir(cfg, "amd64")
+    source_dir = cfg.rollout_staging_source_dir
     staged: list[StagedImage] = []
     for row in rows:
         artifacts = image_artifacts(row.vm)
@@ -188,7 +184,7 @@ def _preflight_school_images(cfg: AppConfig, doc: CsvDocument) -> list[StagedIma
 
 def _private_artifact(cfg: AppConfig, device: PrivateDevice) -> tuple[str, Path, Path]:
     artifacts = image_artifacts(device.vm)
-    source_dir = _artifact_dir(cfg, device.arch)
+    source_dir = cfg.vm_artifacts_dir_for(device.arch)
     if device.artifact_format == "vmdk":
         return (
             device.arch,
@@ -249,11 +245,6 @@ def _prepare_staged_config(config_path: Path) -> None:
         raise RuntimeError(
             f"Expected exactly one staging_dir setting in staged config, found {count}: {config_path}"
         )
-
-    text, count = re.subn(r'(?m)^prepared_images_dir\s*=.*$',
-                         'prepared_images_dir = "images"', text)
-    if count != 1:
-        raise RuntimeError("Expected exactly one prepared_images_dir setting in staged config")
 
     # The root of the SSD is the Windows school rollout. It must always use the
     # amd64 lineage even if stage-rollout was invoked while the build config was

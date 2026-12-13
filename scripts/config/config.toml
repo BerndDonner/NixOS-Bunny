@@ -111,9 +111,6 @@ assignments = "rollout-sharky.sops.csv"
 source = "repos/SA1_{course}"
 
 [rollout]
-# Directory containing finished .vmdk.zst + .sha256 pairs when rollout runs.
-prepared_images_dir = "images"
-
 # Dedicated directory on the mounted rollout SSD. stage-rollout replaces its
 # generated image set and copies only deployment files. The
 # root images/ directory remains the amd64 school rollout; private/ is a fully
