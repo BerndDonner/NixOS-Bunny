@@ -152,3 +152,32 @@ Windows acceptance testing is necessary: PowerShell 5.1 must permit the local
 .NET `Add-Type` helper, the remote Task Scheduler RPC must work, and VMware
 must be tested under an actual ordinary student account. Linux unit tests do
 not establish that the real NTFS ACLs or VMware access are correct.
+
+## Temporary exam fallback: emergency-acl
+
+Only use if a published Sharky VM cannot start because of Windows ACLs.
+On the staged Windows teacher SSD, set lockdown/amd64, select `rollout_include`
+(and `rollout_exclude`) as usual, e.g. `["00"]` or `["I3A"]`, then run:
+
+```text
+python scripts\mct-vm.py emergency-acl
+```
+
+`dry_run = true` prints the selection without contacting AD or any PC. For
+actual recovery close VMware completely on all selected PCs (no suspended VM,
+no rollout or other access to the VM directory), and type `FULL CONTROL` once.
+Only the assigned AD SID receives FullControl on its own published VM directory
+and VMDK; the administrator/SYSTEM ownership and ACLs are retained. The root,
+other VMs, tools, staging, VMX, disk contents and guest firewall are not changed.
+No compressed images, checksum files or remote tasks are required. The command
+refuses unexpected ACLs, reparse points, hard-linked disks, open disks and
+unexpected directory entries (e.g. stale VMware locks; review them manually).
+A retry can finish a partial change or report an already relaxed VM. The
+command continues after individual failures and returns nonzero if any fail.
+Review `logs/emergency-acl-*.log` for the result and original ACLs.
+
+After FullControl the VM directory must be treated as student-controlled;
+normal rollout intentionally rejects it. Do not blindly restore its ACLs or
+reuse its contents as trusted input. Revert the isolated implementation commit
+after the exam and restage/remove the old SSD tooling. Reverting Git does not
+undo ACL changes already applied to the classroom PCs.

@@ -161,3 +161,7 @@ class Layout:
 
     def publish(self, sid: str) -> None:
         self._invoke('publish', sid)
+
+    def emergency_acl(self, sid: str) -> str:
+        """Relax only an already published exam VM; never initialize or publish."""
+        return self._invoke('emergency-acl', sid)

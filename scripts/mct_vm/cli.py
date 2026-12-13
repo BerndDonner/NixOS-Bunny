@@ -6,6 +6,7 @@ from .assignments import edit_assignments
 from .config import CONFIG_PATH, AppConfig, load_config, print_run_controls
 from .csv_model import validate_identities
 from .golden import build_golden, finalize_golden
+from .emergency_acl import emergency_acl
 from .images import build_rollout_images
 from .manual_golden import manual_golden
 from .vm_build import build_vms
@@ -44,13 +45,14 @@ RESET_COMMANDS = (
     "reset-vms",
     "reset-rollout-images",
 )
-COMMANDS = set(PIPELINE) | set(RESET_COMMANDS) | {"edit-assignments"}
+COMMANDS = set(PIPELINE) | set(RESET_COMMANDS) | {"edit-assignments", "emergency-acl"}
 
 
 def _short_usage() -> None:
     print("Usage: ./scripts/mct-vm.py <command>")
     print("\nConfiguration:\n  edit-assignments\n  check-config")
     print("\nBuild and deployment pipeline:\n  " + "\n  ".join(PIPELINE[1:]))
+    print("\nTemporary exam recovery:\n  emergency-acl")
     print("\nReset commands:\n  " + "\n  ".join(RESET_COMMANDS))
     print(f"All settings and command documentation are in {CONFIG_PATH}.")
 
@@ -194,6 +196,7 @@ def main(argv: list[str] | None = None) -> int:
             "build-rollout-images": build_rollout_images,
             "stage-rollout": stage_rollout,
             "rollout": rollout_images,
+            "emergency-acl": emergency_acl,
             "reset-golden": reset_golden,
             "reset-finalized-golden": reset_finalized_golden,
             "reset-vms": reset_vms,

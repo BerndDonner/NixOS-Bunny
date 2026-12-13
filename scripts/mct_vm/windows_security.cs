@@ -83,4 +83,34 @@ public static class MctFileSecurity {
             } finally { LocalFree(sd); }
         }
     }
+    // Temporary exam recovery. Pin both objects before any change, refuse
+    // terminal reparse points, hard links and a disk still open by VMware.
+    public static void EmergencyAcl(string directory, string disk, string expectedDirectory,
+                                    string expectedDisk, string directoryDacl, string diskDacl,
+                                    bool changeDisk) {
+        using (var folder=Open(directory,0x60080))
+        using (var file=CreateFile(disk,0x60080,0,IntPtr.Zero,3,0x02200000,IntPtr.Zero)) {
+            if (file.IsInvalid) throw new Win32Exception(Marshal.GetLastWin32Error(),disk);
+            var d=Inspect(folder); var f=Inspect(file);
+            if ((d.Attributes & 0x10)==0 || (f.Attributes & 0x10)!=0 || f.Links!=1 ||
+                d.Sddl!=expectedDirectory || f.Sddl!=expectedDisk)
+                throw new InvalidOperationException("VM directory or disk changed before emergency ACL update");
+            // File first: if the directory update fails, a retry can finish it.
+            if (changeDisk) SetEmergencyDacl(file,diskDacl);
+            SetEmergencyDacl(folder,directoryDacl);
+        }
+    }
+    static void SetEmergencyDacl(SafeFileHandle h, string replacement) {
+        IntPtr sd; uint size;
+        if (!ConvertStringSecurityDescriptorToSecurityDescriptor(replacement,1,out sd,out size))
+            throw new Win32Exception(Marshal.GetLastWin32Error());
+        try {
+            bool present, defaulted; IntPtr dacl;
+            if (!GetSecurityDescriptorDacl(sd,out present,out dacl,out defaulted) || !present || dacl==IntPtr.Zero)
+                throw new InvalidOperationException("Invalid emergency DACL");
+            uint error=SetSecurityInfo(h,1,0x80000004,IntPtr.Zero,IntPtr.Zero,dacl,IntPtr.Zero);
+            if (error!=0) throw new Win32Exception((int)error);
+        } finally { LocalFree(sd); }
+    }
+
 }
