@@ -134,12 +134,12 @@ windows_domain = "GBS"
 # and stage-rollout. Staging uses amd64 school images and selected private profiles
 # regardless of build architecture. Matching is case-insensitive against CSV
 # fields and full-name words.
-vms_include = ["00"]
+vms_include = ["I3A"]
 vms_exclude = []
 
 # Separate selectors used only by Windows rollout. Must select a subset of the
 # staged school VM set; may be changed on the SSD after staging.
-rollout_include = ["00"]
+rollout_include = ["I3A"]
 rollout_exclude = []
 
 # Show/validate planned work without modifying images, SSD staging or PCs.
