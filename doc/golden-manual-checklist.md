@@ -5,34 +5,31 @@ Nach `build-golden` in der sichtbar laufenden Golden VM arbeiten.
 
 ## Chromium
 
-- [ ] Chromium starten.
+- [ ] Chromium starten und Startseite überprüfen.
 
 ## VS Code
 
 - [ ] Arduino Maker Workshop installieren.
 - [ ] Continue installieren.
-- [ ] Open with Sytem Editor installieren und an einem pdf testen
-- [ ] ~/MCT.code-workspace öffnen und Workspace Trust bestätigen.
+- [ ] Open with System Editor installieren.
+- [ ] ATmega328P-Datenblatt aus VS Code heraus in Okular öffnen.
+- [ ] `~/MCT.code-workspace` öffnen und Workspace Trust bestätigen.
 
 ## Arduino
 
 - [ ] Arduino AVR Platform installieren.
 - [ ] Vorbereiteten Testsketch kompilieren und benötigte Zusatz-Plugins installieren.
-- [ ] Echten Upload auf Hardware durchführen.
-
-## MCT-Lernpfad
-
-- [ ] Lernpfad mit git pull auf die neueste Version bringen
-- [ ] Lernpfad-viewer mit nix run erstellen
-- [ ] Lernpfad-viewer testen
+- [ ] Testsketch auf einen Arduino UNO hochladen.
+- [ ] Serial Monitor öffnen und serielle Ausgabe überprüfen.
 
 ## Continue
 
-- [ ] Chat gegen den gehosteten Server testen.
-- [ ] Autocomplete gegen den gehosteten Server testen.
+- [ ] Chat mit dem gehosteten Server testen.
+- [ ] Autocomplete mit dem gehosteten Server testen.
 
 ## Abschluss
 
-- [ ] Optional: arduino-layout-svg mit Okular testen.
-- [ ] Anwendungen sauber schließen.
+- [ ] Arduino-Pinout-SVG mit Okular öffnen.
+- [ ] Sicherstellen, dass keine persönlichen Zugangsdaten gespeichert sind.
+- [ ] Alle Anwendungen schließen.
 - [ ] VM sauber herunterfahren.
