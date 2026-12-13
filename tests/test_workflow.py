@@ -10,7 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -126,6 +126,47 @@ class WorkflowTests(unittest.TestCase):
         self.assertFalse(artifacts.image_artifacts("sharky01").qcow2(cfg.vm_artifacts_dir).exists())
         for vm in ("sharky02", "bunny01"):
             self.assertTrue(artifacts.image_artifacts(vm).qcow2(cfg.vm_artifacts_dir).exists())
+
+    def test_forgejo_creates_empty_placeholders_without_local_sources(self):
+        cfg = replace(self.cfg, lockdown_source=str(self.root / "repos/SA1_{course}"))
+        # Exercise the real create_repo method with a mocked HTTP request.
+        real_client = exam.ForgejoClient("https://example.invalid", "test-token")
+        with patch.object(config, "REPO_ROOT", self.root), \
+             patch.object(real_client, "get_repo", return_value=None), \
+             patch.object(real_client, "_request", return_value=(201, {})) as request, \
+             patch.object(real_client, "add_collaborator") as grant, \
+             patch.object(exam, "load_config", return_value=cfg), \
+             patch.object(exam, "_checked_client", return_value=real_client):
+            self.assertFalse(cfg.exam_source("I3A").exists())
+            self.assertFalse(cfg.exam_source("E3A").exists())
+            self.assertEqual(exam.run_action(action="create-repos", dry_run=False, interactive=False), 0)
+            self.assertEqual(request.call_args_list, [
+                call("POST", "/api/v1/user/repos", {
+                    "name": name, "description": f"{source} - Prüfungsrepo für {full_name} ({login})",
+                    "private": True, "auto_init": False, "has_issues": False,
+                    "has_projects": False, "has_wiki": False,
+                }) for source, login, full_name, name in (
+                    ("SA1_I3A", "alice", "Alice", "SA1_I3A_alice"),
+                    ("SA1_E3A", "bob", "Bob", "SA1_E3A_bob"),
+                )
+            ])
+            grant.assert_not_called()
+            self.assertEqual(cfg.exam_origin("I3A", "alice"),
+                             f"https://{cfg.forgejo_host}/teacher/SA1_I3A_alice.git")
+            self.assertEqual(cfg.exam_origin("E3A", "bob"),
+                             f"https://{cfg.forgejo_host}/teacher/SA1_E3A_bob.git")
+            self.assertFalse((self.root / "repos").exists())
+
+    def test_forgejo_existing_repositories_are_left_unchanged(self):
+        client = Mock()
+        client.get_repo.return_value = {"private": True, "permissions": {"admin": True}}
+        with patch.object(exam, "load_config", return_value=self.cfg), \
+             patch.object(exam, "_checked_client", return_value=client):
+            self.assertEqual(exam.run_action(action="create-repos", dry_run=False, interactive=False), 0)
+        client.create_repo.assert_not_called()
+        client.is_collaborator.assert_not_called()
+        client.add_collaborator.assert_not_called()
+        client.remove_collaborator.assert_not_called()
 
     def test_forgejo_failure_does_not_stop_later_students(self):
         client = Mock()

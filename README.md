@@ -333,11 +333,14 @@ from the bundle before running it.
 
 For lockdown, the source is selected per course from `[lockdown].source`
 (e.g. `repos/SA1_{course}`). Each source must be a clean local Git
-repository with a named current branch. All refs are bundled. The exam
-repository is copied into the VM and configured with its personal Forgejo
-HTTPS origin. Local branches and tags are restored; each exam branch is
-configured to push to the same-named branch on origin. The optional
-`_config/setup.sh` runs after checkout. Both modes update `~/MCT.code-workspace`.
+repository with a named current branch when `build-vms` runs. All refs are
+bundled. The exam repository is copied into the VM and configured with its
+personal Forgejo HTTPS origin. Local branches and tags are restored; each
+exam branch is configured to push to the same-named branch on origin. The
+remote need not exist during the build; see
+[Forgejo exam repositories](#create-per-student-forgejo-exam-repositories)
+for the shared naming convention. The optional `_config/setup.sh` runs after
+checkout. Both modes update `~/MCT.code-workspace`.
 
 The first rebuild targets `sharkyXX-prepare` with hostname `sharkyXX`.
 After repository provisioning, the last SSH session switches to the
@@ -401,24 +404,55 @@ host = "forgejo.meisterk.de"
 exam_owner = "donner"
 ```
 
-The exam source template is shared by the VM builder and Forgejo
+`create-repos` creates private, empty per-student repositories as placeholders
+for an upcoming exam. No initial commit or exam content is uploaded and no
+student access is granted. The concrete tasks and Git history are determined
+by the local exam source, not by the remote placeholder. The two can be created
+in either order; neither requires the other to exist yet. Existing private
+repositories with administrative access are left unchanged, not emptied or
+reinitialized.
+
+The `[lockdown].source` template is shared by the VM builder and Forgejo
 administration. For example, `repos/SA1_{course}` resolves to
-`repos/SA1_I3A` for I3A and the personal remote is
-`SA1_I3A_<login>` under the configured exam owner.
+`repos/SA1_I3A` for I3A. Both tools derive the remote name from the basename
+of that path plus `_` and the student's Forgejo login from the assignment CSV:
+`SA1_I3A_<login>`. The VM receives the origin
+`https://<host>/<exam_owner>/SA1_I3A_<login>.git` with upstream tracking
+configured locally. Keep the resolved source basename, Forgejo host, exam owner
+and student login consistent between remote creation and VM provisioning,
+regardless of which happens first. Only `build-vms` requires the local exam
+source to be an actual clean Git repository. The same empty placeholder can
+receive a different version of an exam (e.g. a make-up exam); once it contains
+commits, ordinary Git history compatibility rules apply.
+
+On the teacher's preparation host, enter the management DevShell to load
+`FORGEJO_TOKEN` from the central SOPS secret set `forgejo` in NixOS-Config.
+The token is for teacher-side administration only, not for the rollout SSD or
+student VMs. Outside the DevShell, an explicitly supplied `FORGEJO_TOKEN` or
+the hidden token prompt can be used.
 
 ```bash
+nix develop ./scripts
 python3 scripts/forgejo-exam.py create-repos
-python3 scripts/forgejo-exam.py grant
-python3 scripts/forgejo-exam.py revoke
+python3 scripts/forgejo-exam.py grant -i
+python3 scripts/forgejo-exam.py revoke -i
 ```
+
+Use `grant` when students should be allowed to access their personal remote
+repositories: it grants collaborator write access. It does not unlock or
+change the exam content already present locally in Sharky. Students submit
+with ordinary `git add`, `git commit` and `git push`; the first push to the
+empty remote creates the branch and uploads the committed exam history.
+`revoke` removes collaborator access without deleting the submitted work or
+changing the local repository.
 
 All commands accept `-i` to confirm each pending action with one key
 (Y/y/space/Enter accept, another regular key skips) and `--dry-run` for
-a candidate preview without API requests. Set `FORGEJO_TOKEN` or enter the
-owner token at the hidden prompt. Teacher rows are skipped.
-Creation leaves repositories private and empty. Grant and revoke skip
-missing repositories and use the actual collaborator state. Errors are
-reported per student and summarized with a nonzero exit status.
+a candidate preview without API requests. Without `-i`, all pending actions
+for the active lockdown assignment rows are performed; teacher rows are
+skipped. Grant and revoke skip missing repositories and use the actual
+collaborator state. Errors are reported per student and summarized with a
+nonzero exit status.
 
 The lockdown firewall permits DNS/NTP plus only the configured exam services:
 `ai.donner-lab.org:11434` and `${forgejo.host}:443`. The service resolves all

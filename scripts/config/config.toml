@@ -104,7 +104,10 @@ exam_owner = "donner"
 [lockdown]
 host_prefix = "sharky"
 assignments = "rollout-sharky.sops.csv"
-# Local exam source per course. Commit all intended refs before building.
+# Local exam source per course; only build-vms requires it to exist as a clean Git repo.
+# create-repos uses its basename plus _<forgejo login> to name empty remote
+# placeholders. Keep this naming template and the Forgejo assignments consistent
+# between remote creation and VM provisioning. Commit all intended refs before building.
 source = "repos/SA1_{course}"
 
 [rollout]

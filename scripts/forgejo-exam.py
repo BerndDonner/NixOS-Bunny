@@ -294,8 +294,6 @@ def _process_student(
             return "already"
         if interactive and not _confirm(f"Create {label}?"):
             return "skipped"
-        if not (exam_source / ".git").exists():
-            raise FileNotFoundError(f"Exam source is not a Git repository: {exam_source}")
         client.create_repo(
             name=name,
             description=f"{exam} - Prüfungsrepo für {full_name} ({login})",
