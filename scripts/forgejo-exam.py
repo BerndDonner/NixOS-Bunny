@@ -387,7 +387,13 @@ def run_action(*, action: str, dry_run: bool, interactive: bool) -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Manage per-student Forgejo repositories for lockdown exams."
+        description="Manage per-student Forgejo repositories for lockdown exams.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=(
+            "Options for all commands (place after the command):\n"
+            "  -i, --interactive  Confirm each pending operation with a single key.\n"
+            "  --dry-run          Preview candidates without contacting Forgejo."
+        ),
     )
     sub = parser.add_subparsers(dest="command", required=True)
     for command, help_text in (
@@ -396,7 +402,8 @@ def build_parser() -> argparse.ArgumentParser:
         ("revoke", "Remove existing exam repository access."),
     ):
         child = sub.add_parser(command, help=help_text)
-        child.add_argument("--dry-run", action="store_true")
+        child.add_argument("--dry-run", action="store_true",
+                           help="Preview candidates without contacting Forgejo.")
         child.add_argument("-i", "--interactive", action="store_true",
                            help="Confirm each pending operation with a single key.")
     return parser

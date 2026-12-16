@@ -433,9 +433,9 @@ the hidden token prompt can be used.
 
 ```bash
 nix develop ./scripts
-python3 scripts/forgejo-exam.py create-repos
-python3 scripts/forgejo-exam.py grant -i
-python3 scripts/forgejo-exam.py revoke -i
+./scripts/forgejo-exam.py create-repos
+./scripts/forgejo-exam.py grant -i
+./scripts/forgejo-exam.py revoke -i
 ```
 
 Use `grant` when students should be allowed to access their personal remote

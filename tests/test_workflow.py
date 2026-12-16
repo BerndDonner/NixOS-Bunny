@@ -143,6 +143,26 @@ class WorkflowTests(unittest.TestCase):
         for vm in ("sharky02", "bunny01"):
             self.assertTrue(artifacts.image_artifacts(vm).qcow2(cfg.vm_artifacts_dir).exists())
 
+    def test_forgejo_main_and_command_help_list_shared_options(self):
+        for command in (None, "create-repos", "grant", "revoke"):
+            with self.subTest(command=command):
+                output = StringIO()
+                argv = ([command] if command else []) + ["--help"]
+                with redirect_stdout(output), self.assertRaises(SystemExit) as exc:
+                    exam.build_parser().parse_args(argv)
+                self.assertEqual(exc.exception.code, 0)
+                self.assertIn("-i, --interactive", output.getvalue())
+                self.assertIn("--dry-run", output.getvalue())
+
+    def test_forgejo_shared_options_still_parse_after_each_command(self):
+        for command in ("create-repos", "grant", "revoke"):
+            for flag in ("-i", "--interactive"):
+                with self.subTest(command=command, flag=flag):
+                    args = exam.build_parser().parse_args([command, flag, "--dry-run"])
+                    self.assertEqual(args.command, command)
+                    self.assertTrue(args.interactive)
+                    self.assertTrue(args.dry_run)
+
     def test_forgejo_creates_empty_placeholders_without_local_sources(self):
         cfg = replace(self.cfg, lockdown_source=str(self.root / "repos/SA1_{course}"))
         # Exercise the real create_repo method with a mocked HTTP request.
