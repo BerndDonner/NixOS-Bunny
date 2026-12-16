@@ -44,9 +44,6 @@ function New-Descriptor([bool]$dir, [string]$kind) {
             $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new((SID $StudentSid),'Modify','None','None','Allow'))
         }
     }
-    if ($kind -eq 'student-emergency') {
-        $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new((SID $StudentSid),'FullControl',$inherit,'None','Allow'))
-    }
     return $acl
 }
 function Rules($acl) {
@@ -183,42 +180,6 @@ try {
     Assert-Parent $share
     $create = $Action -eq 'init'
     Ensure-Directory $root 'root' $create
-    # Temporary exam-only recovery: no staging/tools access and no publish.
-    if ($Action -eq 'emergency-acl') {
-        function Emergency-State($item) {
-            try { Assert-ACL $item 'student'; return 'student' }
-            catch { Assert-ACL $item 'student-emergency'; return 'student-emergency' }
-        }
-        $folder = Get-ItemSafe $final -Required
-        $file = Get-ItemSafe $disk -Required
-        if (-not $folder.PSIsContainer -or $file.PSIsContainer) { throw 'Unexpected VM directory/disk type' }
-        $folderKind = Emergency-State $folder
-        $diskKind = Emergency-State $file
-        if ($folderKind -eq 'student-emergency') {
-            if ($diskKind -ne 'student-emergency') { throw 'Unexpected ACL in already relaxed VM; manual review required' }
-            Write-Output 'Already relaxed; no ACL changes made'
-            exit 0
-        }
-        # Never traverse or change unexpected student-created entries. VMware
-        # must be completely closed, including any stale lock directories.
-        $entries = @(Get-ChildItem -LiteralPath $final -Force)
-        if ($entries.Count -ne 1 -or $entries[0].Name -ne ($VM+'.vmdk')) { throw "Unexpected VM contents (locks/snapshots/extra files); close VMware and review: $final" }
-        $beforeFolder = [MctFileSecurity]::Inspect($final).Sddl
-        $beforeDisk = [MctFileSecurity]::Inspect($disk).Sddl
-        # Revalidate after collecting the exact descriptors used by the handle
-        # operation; that operation will reject changed descriptors or links.
-        Assert-ACL $folder $folderKind
-        Assert-ACL $file $diskKind
-        Write-Output "BEFORE directory: $beforeFolder"
-        Write-Output "BEFORE disk: $beforeDisk"
-        $folderDacl = (New-Descriptor $true 'student-emergency').GetSecurityDescriptorSddlForm([Security.AccessControl.AccessControlSections]::Access)
-        $diskDacl = (New-Descriptor $false 'student-emergency').GetSecurityDescriptorSddlForm([Security.AccessControl.AccessControlSections]::Access)
-        [MctFileSecurity]::EmergencyAcl($final,$disk,$beforeFolder,$beforeDisk,$folderDacl,$diskDacl,($diskKind -eq 'student'))
-        Assert-ACL (Get-ItemSafe $final -Required) 'student-emergency'
-        Assert-ACL (Get-ItemSafe $disk -Required) 'student-emergency'
-        Write-Output 'FullControl verified on VM directory and disk'
-        exit 0
-    }
     Ensure-Directory $tools 'admin' $create
     Ensure-Directory $stage 'admin' $create
     Ensure-Directory $work 'admin' $create
