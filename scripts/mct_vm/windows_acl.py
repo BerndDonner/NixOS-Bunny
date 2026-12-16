@@ -161,3 +161,7 @@ class Layout:
 
     def publish(self, sid: str) -> None:
         self._invoke('publish', sid)
+
+    def cleanup(self, sid: str, *, dry_run: bool) -> str:
+        """Inspect or remove exactly this VM and its staging artifacts."""
+        return self._invoke('cleanup-check' if dry_run else 'cleanup', sid)

@@ -202,7 +202,7 @@ Private devices use the columns `id,profile`; supported profiles are
 
 Temporary run controls remain under `[run]`. `vms_include` / `vms_exclude`
 select rows for `build-vms`, `build-rollout-images` and their selected reset
-commands; `rollout_include` / `rollout_exclude` affect Windows rollout only.
+commands; `rollout_include` / `rollout_exclude` affect Windows rollout and exam cleanup.
 Patterns are case-insensitive `*`/`?` globs over CSV fields and full-name words.
 `check-config` shows the effective build, rollout and complete SSD selections.
 
@@ -551,7 +551,9 @@ On the Windows teacher PC:
 python scripts\mct-vm.py rollout
 ```
 
-For Windows prerequisites and verification details, see
+After confirmed exam submission, use `cleanup-rollout` from the original staged
+SSD to remove selected lockdown deployments (first set `run.dry_run = true`).
+For prerequisites, verification details and the deletion procedure, see
 [doc/README_rollout.md](doc/README_rollout.md).
 
 ## First-boot bootstrap of NixOS-Bunny

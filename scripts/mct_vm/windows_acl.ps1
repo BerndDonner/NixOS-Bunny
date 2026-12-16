@@ -129,24 +129,166 @@ function Assert-Parent($path) {
             ([int]$r.FileSystemRights -band $danger)) { throw "Unsafe volume parent ACL: $($acl.Sddl)" }
     }
 }
+function Assert-ProtectedFile($item) {
+    $meta = [MctFileSecurity]::Inspect($item.FullName)
+    if ($item.PSIsContainer -or $meta.Links -ne 1 -or ($meta.Attributes -band 0x10)) { throw "Unexpected privileged file type/link count: $($item.FullName)" }
+    $acl = [Security.AccessControl.FileSecurity]::new()
+    $acl.SetSecurityDescriptorSddlForm($meta.Sddl)
+    $owner = $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
+    if ($owner -notin @($Admin,$System,[Security.Principal.WindowsIdentity]::GetCurrent().User.Value)) { throw "Unexpected privileged file owner: $($item.FullName) $($acl.Sddl)" }
+    foreach ($r in $acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])) {
+        if ($r.IdentityReference.Value -notin @($Admin,$System) -or $r.AccessControlType -ne 'Allow') {
+            throw "Unexpected privileged file ACL: $($item.FullName) $($acl.Sddl)"
+        }
+    }
+}
 function Assert-ProtectedFiles($dir) {
     # Only ordinary single-link files in privileged working directories. A
     # preexisting untrusted tree is not rehabilitated by changing its ACL.
     foreach ($entry in Get-ChildItem -LiteralPath $dir -Force) {
-        $item = Get-ItemSafe $entry.FullName
-        if ($item.PSIsContainer) { throw "Unexpected staging/tools directory: $($item.FullName)" }
+        $item = Get-ItemSafe $entry.FullName -Required
         if ($dir -eq $tools -and $item.Name -notmatch '^(zstd\.exe|mct-unpack-[a-z][a-z0-9-]*[0-9]{2}-[0-9]+\.cmd)$') { throw "Unexpected tool: $($item.FullName)" }
-        $meta = [MctFileSecurity]::Inspect($item.FullName)
-        if ($meta.Links -ne 1 -or ($meta.Attributes -band 0x10)) { throw "Unexpected privileged file type/link count: $($item.FullName)" }
-        $acl = [Security.AccessControl.FileSecurity]::new()
-        $acl.SetSecurityDescriptorSddlForm($meta.Sddl)
-        $owner = $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
-        if ($owner -notin @($Admin,$System,[Security.Principal.WindowsIdentity]::GetCurrent().User.Value)) { throw "Unexpected privileged file owner: $($item.FullName) $($acl.Sddl)" }
-        foreach ($r in $acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])) {
-            if ($r.IdentityReference.Value -notin @($Admin,$System) -or $r.AccessControlType -ne 'Allow') {
-                throw "Unexpected privileged file ACL: $($item.FullName) $($acl.Sddl)"
+        Assert-ProtectedFile $item
+    }
+}
+function VM-State([switch]$AllowAdminFolder) {
+    $existing = Get-ItemSafe $final
+    if ($null -eq $existing) { return 'missing' }
+    if (-not $existing.PSIsContainer) { throw "VM path is not a directory: $final" }
+    try { Assert-ACL $existing 'student' }
+    catch {
+        if (-not $AllowAdminFolder) { throw }
+        # An interrupted cleanup may already have revoked directory access.
+        Assert-ACL $existing 'admin'
+    }
+    $vmdk = Get-ItemSafe $disk
+    if ($null -eq $vmdk) {
+        if (@(Get-ChildItem -LiteralPath $final -Force).Count) { throw "Missing disk with unexpected VM contents: $final" }
+        return 'empty'
+    }
+    if ($vmdk.PSIsContainer) { throw "VM disk is not a file: $disk" }
+    Assert-ACL $vmdk 'student'
+    return 'ready'
+}
+function Check-Replace([switch]$AllowAdminFolder) {
+    if ((VM-State -AllowAdminFolder:$AllowAdminFolder) -in @('missing','empty')) { return }
+    $entries = @(Get-ChildItem -LiteralPath $final -Force)
+    if ($entries.Count -ne 1 -or $entries[0].Name -ne ($VM+'.vmdk')) { throw "VM has lock/snapshot/extra files; manual review: $final" }
+    # Exclusive open checks for current use. Does not detect a suspended VM
+    # with state in the external VMX directory: maintenance window required.
+    $stream = [IO.File]::Open($disk,'Open','ReadWrite','None')
+    $stream.Dispose()
+}
+function Revoke-VMDirectory([switch]$AllowAdminFolder) {
+    $existing = Get-ItemSafe $final -Required
+    try { Assert-ACL $existing 'student' }
+    catch {
+        if (-not $AllowAdminFolder) { throw }
+        Assert-ACL $existing 'admin'
+        return
+    }
+    $current = [MctFileSecurity]::Inspect($final).Sddl
+    Assert-ACL $existing 'student'
+    # The no-follow handle prevents changing a junction target's ACL.
+    [MctFileSecurity]::RevokeDirectory($final,$current,(New-Descriptor $true 'admin').GetSecurityDescriptorSddlForm([Security.AccessControl.AccessControlSections]::Access))
+    Assert-ACL (Get-ItemSafe $final -Required) 'admin'
+}
+function Check-CleanupFile($item) {
+    Assert-ProtectedFile $item
+    $stream = [IO.File]::Open($item.FullName,'Open','Read','None')
+    $stream.Dispose()
+}
+function Remove-CheckedFile($path) {
+    $item = Get-ItemSafe $path -Required
+    Check-CleanupFile $item
+    [IO.File]::Delete($path)
+    Write-Output "DELETED $path"
+}
+function Cleanup-VM([bool]$apply) {
+    # Never create directories or repair unexpected security descriptors.
+    if ($null -eq (Get-ItemSafe $root)) { Write-Output "Already clean: $root absent"; return }
+    Ensure-Directory $root 'root' $false
+
+    $stageFiles = @()
+    $toolFiles = @()
+    $workExists = $false
+    if ($null -ne (Get-ItemSafe $stage)) {
+        Ensure-Directory $stage 'admin' $false
+        $interrupted = @(
+            Get-ChildItem -LiteralPath $stage -Force | Where-Object {
+                $_.Name -like ($VM+'.incoming-*') -or $_.Name -like ($VM+'.retired-*')
+            }
+        )
+        if ($interrupted.Count) { throw "Interrupted publication needs manual review: $($interrupted.FullName -join ', ')" }
+        if ($null -ne (Get-ItemSafe $work)) {
+            Ensure-Directory $work 'admin' $false
+            $workExists = $true
+            $allowed = @('.vmdk.zst','.vmdk.zst.sha256','.vmdk.zst.deployed.sha256',
+                         '.vmdk.zst.sha256.remote','.vmdk','.vmdk.tmp') | ForEach-Object { $VM+$_ }
+            foreach ($entry in Get-ChildItem -LiteralPath $work -Force) {
+                if ($entry.Name -eq 'task.pending') { throw "Uncertain SYSTEM task; inspect before cleanup: $($entry.FullName)" }
+                if ($entry.Name -notin $allowed) { throw "Unexpected staging entry: $($entry.FullName)" }
+                $item = Get-ItemSafe $entry.FullName -Required
+                Check-CleanupFile $item
+                $stageFiles += $item.FullName
             }
         }
+    }
+    if ($null -ne (Get-ItemSafe $tools)) {
+        Ensure-Directory $tools 'admin' $false
+        foreach ($entry in Get-ChildItem -LiteralPath $tools -Force) {
+            if ($entry.Name -notlike ('mct-unpack-'+$VM+'-*')) { continue }
+            if ($entry.Name -notmatch ('^mct-unpack-'+[regex]::Escape($VM)+'-[0-9]+\.cmd$')) {
+                throw "Unexpected VM unpack tool: $($entry.FullName)"
+            }
+            $item = Get-ItemSafe $entry.FullName -Required
+            Check-CleanupFile $item
+            $toolFiles += $item.FullName
+        }
+    }
+    # Use the same ACL, content and exclusive-open checks as replacement.
+    Check-Replace -AllowAdminFolder
+    $finalExists = $null -ne (Get-ItemSafe $final)
+    if (-not $finalExists -and -not $workExists -and -not $toolFiles.Count) {
+        Write-Output 'Already clean: no VM or staging artifacts'
+        return
+    }
+    if ($finalExists) {
+        if ($null -ne (Get-ItemSafe $disk)) { Write-Output "SELECT $disk" }
+        Write-Output "SELECT $final"
+    }
+    foreach ($path in @($stageFiles)+@($toolFiles)) { Write-Output "SELECT $path" }
+    if ($workExists) { Write-Output "SELECT $work" }
+    if (-not $apply) { Write-Output 'Dry run: no remote changes'; return }
+
+    # Revalidate and revoke access before deleting the published disk. Never
+    # recursively delete a student-writable tree, even after revocation.
+    if ($finalExists) {
+        Check-Replace -AllowAdminFolder
+        Revoke-VMDirectory -AllowAdminFolder
+        Check-Replace -AllowAdminFolder
+        if ($null -ne (Get-ItemSafe $disk)) {
+            [IO.File]::Delete($disk)
+            Write-Output "DELETED $disk"
+        }
+        [IO.Directory]::Delete($final,$false)
+        Write-Output "DELETED $final"
+    }
+    if ($workExists) {
+        Ensure-Directory $stage 'admin' $false
+        Ensure-Directory $work 'admin' $false
+        if ($null -ne (Get-ItemSafe (Join-Path $work 'task.pending'))) { throw 'SYSTEM task guard appeared; cleanup stopped' }
+        foreach ($path in $stageFiles) { Remove-CheckedFile $path }
+        [IO.Directory]::Delete($work,$false)
+        Write-Output "DELETED $work"
+    }
+    if ($toolFiles.Count) {
+        Ensure-Directory $tools 'admin' $false
+        foreach ($path in $toolFiles) { Remove-CheckedFile $path }
+    }
+    if ($null -ne (Get-ItemSafe $final) -or
+        ($null -ne (Get-ItemSafe $stage) -and $null -ne (Get-ItemSafe $work))) {
+        throw 'Cleanup verification failed: VM or staging directory remains'
     }
 }
 try {
@@ -178,6 +320,10 @@ try {
     $disk = Join-Path $final ($VM+'.vmdk')
     $stagedDisk = Join-Path $work ($VM+'.vmdk')
     Assert-Parent $share
+    if ($Action -in @('cleanup-check','cleanup')) {
+        Cleanup-VM ($Action -eq 'cleanup')
+        exit 0
+    }
     $create = $Action -eq 'init'
     Ensure-Directory $root 'root' $create
     Ensure-Directory $tools 'admin' $create
@@ -186,29 +332,6 @@ try {
     Assert-ProtectedFiles $tools
     Assert-ProtectedFiles $work
     if ($Action -eq 'init') { exit 0 }
-    function VM-State {
-        $existing = Get-ItemSafe $final
-        if ($null -eq $existing) { return 'missing' }
-        if (-not $existing.PSIsContainer) { throw "VM path is not a directory: $final" }
-        Assert-ACL $existing 'student'
-        $vmdk = Get-ItemSafe $disk
-        if ($null -eq $vmdk) {
-            if (@(Get-ChildItem -LiteralPath $final -Force).Count) { throw "Missing disk with unexpected VM contents: $final" }
-            return 'empty'
-        }
-        if ($vmdk.PSIsContainer) { throw "VM disk is not a file: $disk" }
-        Assert-ACL $vmdk 'student'
-        return 'ready'
-    }
-    function Check-Replace {
-        if ((VM-State) -in @('missing','empty')) { return }
-        $entries = @(Get-ChildItem -LiteralPath $final -Force)
-        if ($entries.Count -ne 1 -or $entries[0].Name -ne ($VM+'.vmdk')) { throw "VM has lock/snapshot/extra files; manual review: $final" }
-        # Exclusive open checks for current use. Does not detect a suspended VM
-        # with state in the external VMX directory: maintenance window required.
-        $stream = [IO.File]::Open($disk,'Open','ReadWrite','None')
-        $stream.Dispose()
-    }
     if ($Action -eq 'state') { Write-Output (VM-State); exit 0 }
     if ($Action -eq 'check-replace') { Check-Replace; exit 0 }
     if ($Action -ne 'publish') { throw "Unknown action: $Action" }
@@ -225,13 +348,7 @@ try {
     if ((VM-State) -ne 'missing') {
         $old = Join-Path $stage ($VM+'.retired-'+[Guid]::NewGuid().ToString('N'))
         # Revoke access to the directory itself; never recurse into old user data.
-        $existing = Get-ItemSafe $final
-        Assert-ACL $existing 'student'
-        $current = [MctFileSecurity]::Inspect($final).Sddl
-        # The no-follow handle prevents accidentally changing the ACL of a
-        # junction target if the old VM directory is unusual.
-        [MctFileSecurity]::RevokeDirectory($final,$current,(New-Descriptor $true 'admin').GetSecurityDescriptorSddlForm([Security.AccessControl.AccessControlSections]::Access))
-        Assert-ACL (Get-ItemSafe $final) 'admin'
+        Revoke-VMDirectory
         [IO.Directory]::Move($final,$old)
     }
     # Fail closed on any error; incomplete/retired trees remain for inspection.

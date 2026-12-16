@@ -67,7 +67,7 @@ DEPLOYMENT_FILES = (
     "doc/README_rollout.md",
     "doc/README_cleanup_legacy.md",
     *(f"scripts/mct_vm/{name}" for name in (
-        "__init__.py", "artifacts.py", "assignments.py", "cli.py", "config.py",
+        "__init__.py", "artifacts.py", "assignments.py", "cleanup.py", "cli.py", "config.py",
         "csv_model.py", "golden.py", "images.py", "learning_path.py",
         "manual_golden.py", "private_devices.py", "reset.py", "rollout.py",
         "runtime.py", "selection.py", "stage.py", "vm_build.py",

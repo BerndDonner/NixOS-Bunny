@@ -158,3 +158,55 @@ Windows acceptance testing is necessary: PowerShell 5.1 must permit the local
 .NET `Add-Type` helper, the remote Task Scheduler RPC must work, and VMware
 must be tested under an actual ordinary student account. Linux unit tests do
 not establish that the real NTFS ACLs or VMware access are correct.
+
+## Remove deployed exam VMs after verified submission
+
+Run from the original staged SSD on the elevated Windows teacher PC. First
+verify **every** selected student's complete submission in Forgejo, revoke
+student repository access, fully power off the selected VMs (not suspend),
+close VMware, log off student sessions, and ensure no concurrent rollout or
+access to the VM directories. An external VMX may hold suspend state that
+cannot be detected by inspecting the disk.
+
+Set `[workflow].mode = "lockdown"`, `arch = "amd64"` and select the original
+deployed PC/VM pairs using `[run].rollout_include` / `rollout_exclude`. Compare
+these pairs with the original rollout logs if the mapping or selection was
+changed. The staged CSV, completion marker and image set must still match.
+This command never operates in classroom mode.
+
+First set `[run].dry_run = true` and run:
+
+```text
+python scripts\mct-vm.py cleanup-rollout
+```
+
+This dry run inspects the actual remote paths, ACLs and exclusive access;
+it does not modify the remote computers. Review its output and log. Change
+`dry_run = false`, run the same command, and explicitly type
+`DELETE EXAM VMS` to confirm permanent deletion. Do not confirm until all
+submissions are verified.
+
+For each selected PC the command removes only:
+
+- `C:\MCT_VMS\sharkyXX\sharkyXX.vmdk` and the whole empty VM directory;
+- `C:\MCT_VMS\staging\sharkyXX`, including the compressed VMDK.ZST,
+  checksum and deployment markers, and recognized temporary image files;
+- remaining recognized `mct-unpack-sharkyXX-<number>.cmd` files in
+  the protected tools directory, if no uncertain task guard exists.
+
+All paths derive from the configured root and VM prefix. No recursive
+deletion is used. It never removes other VM directories, the shared tools or
+staging parent directories, local SSD images, external VMX files, or Forgejo
+repositories. Other VMX/profile files must be removed separately by students.
+
+A VM with unexpected ACLs, reparse points, hardlinks, lock/snapshot/extra
+files, an open disk, a pending SYSTEM task, or interrupted publication
+directories is **not** forcibly cleaned. Inspect and resolve the problem
+before retrying. The command continues with other selected targets and
+returns nonzero if any fail. Absent VM/staging directories on an accessible
+host are already clean. Inspect the `logs/cleanup-rollout-*.log` audit for
+actual deletions or failures; an interrupted run may have partially removed
+a VM. Do not remove a pending-task guard unless Task Scheduler confirms that
+the task is retired. The Linux unit tests do not replace acceptance testing
+on a Windows teacher PC: inspect in dry run first, then test one shutdown VM
+before selecting the rest.

@@ -134,7 +134,7 @@ windows_domain = "GBS"
 vms_include = ["I3A"]
 vms_exclude = []
 
-# Separate selectors used only by Windows rollout. Must select a subset of the
+# Separate selectors for Windows rollout and exam cleanup. Must select a subset of the
 # staged school VM set; may be changed on the SSD after staging.
 rollout_include = ["I3A"]
 rollout_exclude = []

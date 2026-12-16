@@ -3,6 +3,7 @@ from __future__ import annotations
 import sys
 
 from .assignments import edit_assignments
+from .cleanup import cleanup_rollout
 from .config import CONFIG_PATH, AppConfig, load_config, print_run_controls
 from .csv_model import validate_identities
 from .golden import build_golden, finalize_golden
@@ -44,13 +45,14 @@ RESET_COMMANDS = (
     "reset-vms",
     "reset-rollout-images",
 )
-COMMANDS = set(PIPELINE) | set(RESET_COMMANDS) | {"edit-assignments"}
+COMMANDS = set(PIPELINE) | set(RESET_COMMANDS) | {"edit-assignments", "cleanup-rollout"}
 
 
 def _short_usage() -> None:
     print("Usage: ./scripts/mct-vm.py <command>")
     print("\nConfiguration:\n  edit-assignments\n  check-config")
     print("\nBuild and deployment pipeline:\n  " + "\n  ".join(PIPELINE[1:]))
+    print("\nWindows exam cleanup:\n  cleanup-rollout")
     print("\nReset commands:\n  " + "\n  ".join(RESET_COMMANDS))
     print(f"All settings and command documentation are in {CONFIG_PATH}.")
 
@@ -196,6 +198,7 @@ def main(argv: list[str] | None = None) -> int:
             "build-rollout-images": build_rollout_images,
             "stage-rollout": stage_rollout,
             "rollout": rollout_images,
+            "cleanup-rollout": cleanup_rollout,
             "reset-golden": reset_golden,
             "reset-finalized-golden": reset_finalized_golden,
             "reset-vms": reset_vms,
