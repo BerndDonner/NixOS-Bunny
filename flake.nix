@@ -95,6 +95,28 @@
             default = imageFor "golden";
           };
     in {
+      # Evaluate actual image derivations, not every generated host or VM image.
+      apps = lib.genAttrs [ x86System armSystem ] (system:
+        let
+          pkgs = nixpkgs.legacyPackages.${system};
+          smokeHosts = [ "golden" (builtins.head (hostNames "classroom")) (builtins.head (hostNames "lockdown")) ];
+          runner = pkgs.writeShellScript "bunny-smoke-test" ''
+            set -euo pipefail
+            for host in ${lib.escapeShellArgs smokeHosts}; do
+              echo "Evaluating image for $host (${targetSystem})"
+              nix eval --no-update-lock-file --raw ".#packages.${targetSystem}.$host-qcow2.drvPath"
+              printf '\n'
+            done
+            echo "Smoke test passed (image derivations only)."
+          '';
+        in
+        {
+          smoke-test = {
+            type = "app";
+            program = "${runner}";
+          };
+        });
+
       nixosConfigurations = nixosConfs;
       packages.${targetSystem} = targetPackages;
     };

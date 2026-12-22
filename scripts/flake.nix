@@ -16,6 +16,14 @@
       pythonDev = nixos-config.lib.mkPythonDevShell;
     in
     {
+      apps.${system}.smoke-test = nixos-config.lib.mkSmokeTest {
+        inherit pkgs;
+        command = [ "bash" "-ec" ''
+          python3 mct-vm.py check-config
+          qemu-img --version
+        '' ];
+      };
+
       devShells.${system}.default = pythonDev {
         inherit pkgs;
         inputs = { inherit nixos-config; };
