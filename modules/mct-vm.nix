@@ -4,7 +4,7 @@ let
   username = "student";
   isX86 = pkgs.stdenv.hostPlatform.isx86;
 in {
-  imports = [ ];
+  imports = [ ./native-arduino-vscode.nix ];
 
   nixpkgs.config.allowUnfree = true;
 
@@ -245,7 +245,6 @@ in {
   # Provide the installer script and a one-shot user service (disabled by default).
   environment.systemPackages = (with pkgs; [
     chromium
-    vscode-fhs
 
     # KDE apps
     kdePackages.konsole
