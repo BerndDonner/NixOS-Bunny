@@ -167,7 +167,7 @@ if [[ "$mode" == classroom && "$student" != donner ]]; then
 fi
 git show-ref --verify --quiet "refs/heads/$branch" || fail "missing branch: $branch"
 git switch --discard-changes "$branch"
-git reset --hard "$branch"
+git reset --hard "refs/heads/$branch"
 git remote add origin "$forgejo_url"
 
 set_upstream() {

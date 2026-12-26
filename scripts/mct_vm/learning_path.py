@@ -53,7 +53,7 @@ cd "$repo_dir"
 git fetch --no-tags --update-head-ok "$bundle" 'refs/heads/*:refs/heads/*' 'refs/tags/*:refs/tags/*'
 git show-ref --verify --quiet "refs/heads/$branch" || fail "missing learning path branch: $branch"
 git switch --discard-changes "$branch"
-git reset --hard "$branch"
+git reset --hard "refs/heads/$branch"
 git remote add origin "$origin"
 git config --local "branch.$branch.remote" origin
 git config --local "branch.$branch.merge" "refs/heads/$branch"

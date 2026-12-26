@@ -134,17 +134,19 @@ class ProvisioningTests(unittest.TestCase):
     def test_classroom_existing_student_branch(self):
         self.setup_script()
         self.git("-C", self.source, "switch", "-c", "student")
-        (self.source / "work.txt").write_text("prior work\n")
+        (self.source / "student").mkdir()
+        (self.source / "student/work.txt").write_text("prior work\n")
         self.commit("student work")
         self.git("-C", self.source, "switch", "master")
         checkout = self.provision("classroom", "student")
-        self.assertEqual(self.git("-C", self.source, "rev-parse", "student"),
+        self.assertEqual(self.git("-C", self.source, "rev-parse", "refs/heads/student"),
                          self.git("-C", checkout, "rev-parse", "HEAD"))
 
     def test_classroom_tracking_only_student_branch(self):
         self.setup_script()
         self.git("-C", self.source, "switch", "-c", "student")
-        (self.source / "work.txt").write_text("prior work\n")
+        (self.source / "student").mkdir()
+        (self.source / "student/work.txt").write_text("prior work\n")
         self.commit("student work")
         commit = self.git("-C", self.source, "rev-parse", "HEAD")
         self.git("-C", self.source, "update-ref", "refs/remotes/origin/student", commit)
