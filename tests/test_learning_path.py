@@ -9,8 +9,9 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from mct_vm import learning_path
+from mct_vm import learning_path, vm_build
 from mct_vm.config import load_config
+from unittest.mock import patch
 
 
 # Simulate the Nix CLI, not its evaluator or store. The real Git commands,
@@ -78,7 +79,6 @@ class LearningPathTests(unittest.TestCase):
         self.git("-C", self.source, "remote", "add", "origin", "https://github.com/example/MCT-Lernpfad.git")
         self.host = "forgejo.example.invalid"
         self.url = f"https://{self.host}/course/MCT-Lernpfad.git"
-        self.git("-C", self.source, "remote", "add", "mirror", self.url)
         self.fake_bin = self.root / "bin"
         self.fake_bin.mkdir()
         for name in ("nix", "nix-store"):
@@ -98,30 +98,24 @@ class LearningPathTests(unittest.TestCase):
                               capture_output=True, text=True, check=True).stdout.strip()
 
     def test_config(self):
-        self.assertEqual(load_config().learning_path.name, "MCT-Lernpfad")
+        cfg = load_config()
+        repo = cfg.repositories["MCT-Lernpfad"]
+        self.assertEqual(repo.path.name, "MCT-Lernpfad")
+        self.assertEqual(repo.guest_origin(), "https://forgejo.meisterk.de/Microcontrollertechnik/MCT-Lernpfad.git")
+        self.assertEqual(self.git("-C", self.source, "remote"), "origin")
+        for mode in ("classroom", "lockdown"):
+            self.assertIn(repo, cfg.selected_repositories(mode, "I3A"))
 
-    def test_forgejo_origin_and_duplicate_url(self):
-        self.assertEqual(learning_path.forgejo_origin(self.source, self.host), self.url)
-        self.git("-C", self.source, "remote", "add", "duplicate", self.url)
-        self.assertEqual(learning_path.forgejo_origin(self.source, self.host), self.url)
-
-    def test_missing_and_ambiguous_mirror(self):
-        self.git("-C", self.source, "remote", "remove", "mirror")
-        with self.assertRaisesRegex(ValueError, "found 0"):
-            learning_path.forgejo_origin(self.source, self.host)
-        self.git("-C", self.source, "remote", "add", "mirror", self.url)
-        self.git("-C", self.source, "remote", "add", "other", f"https://{self.host}/other/repo.git")
-        with self.assertRaisesRegex(ValueError, "found 2"):
-            learning_path.forgejo_origin(self.source, self.host)
-
-    def test_unsafe_remote_urls_rejected(self):
-        for url in (f"http://{self.host}/repo.git", f"https://token@{self.host}/repo.git",
-                    f"https://{self.host}:8443/repo.git", f"https://{self.host}/repo.git?token=secret",
-                    f"https://{self.host}.evil.invalid/repo.git", f"git@{self.host}:repo.git"):
-            with self.subTest(url=url):
-                self.git("-C", self.source, "remote", "set-url", "mirror", url)
-                with self.assertRaisesRegex(ValueError, "found 0"):
-                    learning_path.forgejo_origin(self.source, self.host)
+    def test_mirror_must_match_exact_bundle_ref(self):
+        ref = "refs/heads/master"
+        head = self.git("-C", self.source, "rev-parse", ref)
+        local = f"{head} {ref}"
+        with patch.object(vm_build.subprocess, "check_output", return_value=f"{head}\t{ref}\n") as ls_remote:
+            vm_build.require_matching_mirror(self.url, ref, local)
+            ls_remote.assert_called_once_with(["git", "ls-remote", "--exit-code", self.url, ref], text=True)
+        with patch.object(vm_build.subprocess, "check_output", return_value=f"{'0'*40}\t{ref}\n"):
+            with self.assertRaisesRegex(RuntimeError, "does not match"):
+                vm_build.require_matching_mirror(self.url, ref, local)
 
     def provision(self, *, system="x86_64-linux", failure="0"):
         bundle = self.root / "learning.bundle"

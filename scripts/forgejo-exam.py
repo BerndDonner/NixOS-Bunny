@@ -277,8 +277,7 @@ def _process_student(
     login = row.raw["forgejo"].strip()
     full_name = row.raw["full_name"].strip()
     course = row.raw["course"].strip()
-    exam_source = cfg.exam_source(course)
-    exam = exam_source.name
+    exam = cfg.exam_repository(course).name
     name = cfg.exam_repo_name(course, login)
     label = f"{full_name} ({course}, {owner}/{name})"
     repo = client.get_repo(owner, name)
@@ -327,7 +326,11 @@ def run_action(*, action: str, dry_run: bool, interactive: bool) -> int:
     base_url, owner = f"https://{cfg.forgejo_host}", cfg.forgejo_exam_owner
     students, skipped_owner = _student_rows(cfg, owner)
 
-    print(f"Exam source     : {cfg.lockdown_source}")
+    # Validate every active candidate before any remote mutation. No local sources required.
+    names = [cfg.exam_repo_name(row.raw["course"].strip(), row.raw["forgejo"].strip()) for row in students]
+    if len(names) != len(set(names)):
+        raise ValueError("Duplicate exam repository targets")
+    print(f"Exam repositories: {', '.join(sorted({cfg.exam_repository(row.raw['course'].strip()).name for row in students}))}")
     print(f"Rollout mapping : {cfg.lockdown_assignments}")
     print(f"Forgejo         : {base_url}")
     print(f"Owner           : {owner}")

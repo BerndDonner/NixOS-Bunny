@@ -1,40 +1,5 @@
 """Provision the shared native learning-path viewer before exam lockdown."""
 
-from pathlib import Path
-import subprocess
-from urllib.parse import urlsplit
-
-
-def forgejo_origin(repo: Path, forgejo_host: str) -> str:
-    if not (repo / ".git").exists():
-        raise FileNotFoundError(f"Learning path is not a Git repository: {repo}")
-
-    def git(*args: str) -> str:
-        return subprocess.run(
-            ["git", "-C", str(repo), *args], check=True,
-            stdout=subprocess.PIPE, text=True,
-        ).stdout
-
-    candidates = set()
-    for remote in git("remote").splitlines():
-        for url in git("config", "--local", "--get-all", f"remote.{remote}.url").splitlines():
-            try:
-                parsed = urlsplit(url)
-                if (parsed.scheme == "https" and parsed.hostname == forgejo_host.casefold()
-                        and parsed.port in (None, 443) and parsed.username is None
-                        and parsed.password is None and not parsed.query and not parsed.fragment
-                        and parsed.path.strip("/") and not any(c.isspace() for c in url)):
-                    candidates.add(url)
-            except ValueError:
-                continue
-    if len(candidates) != 1:
-        raise ValueError(
-            f"Expected exactly one credential-free HTTPS Forgejo mirror URL on {forgejo_host} "
-            f"in {repo}; configure that URL as a local Git remote (found {len(candidates)} distinct URLs)."
-        )
-    return candidates.pop()
-
-
 def provision_script() -> str:
     return r'''set -euo pipefail
 
@@ -97,6 +62,7 @@ git -c user.name='MCT VM provisioning' -c user.email='mct-probe@example.invalid'
     -c commit.gpgsign=false commit --quiet --no-verify -m 'Offline content update probe'
 check_offline_viewer
 cd "$repo_dir"
+[[ "$(git remote)" == origin && "$(git remote get-url origin)" == "$origin" ]] || fail "wrong learning path remote"
 [[ -z "$(git status --porcelain)" ]] || fail "learning path checkout is not clean"
 rm -f -- "$bundle"
 echo "Learning path installed and offline viewer verified: $repo_dir ($branch)"

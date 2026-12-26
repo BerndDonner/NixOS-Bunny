@@ -209,7 +209,7 @@ def require_clean_published_source(cfg: AppConfig, *, command: str) -> str:
 
 def _copy_home_overlay(source_root: Path, *, key: Path) -> None:
     if not source_root.is_dir():
-        raise FileNotFoundError(f"student_home_content is not a directory: {source_root}")
+        raise FileNotFoundError(f"Golden overlay is not a directory: {source_root}")
 
     print(f"Overlaying student home content from {source_root}")
     print("  Git management metadata is excluded: .git, .gitignore, .gitattributes, .gitmodules")
@@ -424,7 +424,11 @@ def build_golden(cfg: AppConfig) -> int:
     print(f"  work image            : {cfg.golden_building_image}")
     print(f"  work UEFI state       : {cfg.golden_building_vars}")
     print(f"  logical disk capacity : {cfg.image_disk_size_gib} GiB")
-    print(f"  student home content  : {cfg.student_home_content or '(none)'}")
+    overlays = cfg.selected_repositories("golden")
+    for repo in overlays:
+        if not repo.path.is_dir():
+            raise FileNotFoundError(f"Missing golden overlay: {repo.path}")
+        print(f"  student home overlay  : {repo.path}")
     print("  browser start page    : deliberately deferred to finalize-golden")
     print("  automatic preparation  : isolated headless boot")
     print("  manual GUI boot         : starts only after preparation has powered off")
@@ -459,10 +463,10 @@ def build_golden(cfg: AppConfig) -> int:
         wait_for_ssh_service(qemu=prep_qemu)
         verify_ssh_login(cfg.preparation_host_key)
 
-        if cfg.student_home_content is not None:
-            _copy_home_overlay(cfg.student_home_content, key=cfg.preparation_host_key)
-        else:
-            print("No student_home_content configured; overlay skipped.")
+        for repo in overlays:
+            _copy_home_overlay(repo.path, key=cfg.preparation_host_key)
+        if not overlays:
+            print("No golden overlays configured; overlay skipped.")
 
 
         if not cfg.golden_building_vars.is_file():

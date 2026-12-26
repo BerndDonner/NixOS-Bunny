@@ -57,8 +57,8 @@ def main():
     except (OSError, ValueError, subprocess.CalledProcessError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
-    for repo in repos:
-        label = repo.relative_to(ROOT)
+    for name, repo in repos:
+        label = "." if name == "." else f"{name} ({repo})"
         print(f"\n=== {label} ===", flush=True)
         try:
             assert_git_repo_root(repo)

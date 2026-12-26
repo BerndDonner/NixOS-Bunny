@@ -17,10 +17,9 @@ def assert_git_repo_root(repo: Path) -> None:
         raise ValueError(f"Not the root of its own Git repository: {repo}")
 
 
-def find_repositories(root: Path) -> list[Path]:
+def find_repositories(root: Path) -> list[tuple[str, Path]]:
+    from mct_vm.config import load_config
+
     assert_git_repo_root(root)
-    repos = root / "repos"
-    if not repos.is_dir():
-        return [root]
-    return [root, *sorted(p for p in repos.iterdir()
-                          if p.is_dir() and not p.is_symlink())]
+    cfg = load_config(root / "scripts/config/config.toml")
+    return [(".", root), *((name, repo.path) for name, repo in cfg.repositories.items())]

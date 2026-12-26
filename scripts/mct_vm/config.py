@@ -5,6 +5,7 @@ import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 
 SCRIPTS_ROOT = Path(__file__).resolve().parents[1]
@@ -52,6 +53,23 @@ class RunConfig:
 
 
 @dataclass(frozen=True)
+class Repository:
+    name: str
+    path: Path
+    method: str = ""
+    origin: str = ""
+    checkout: str = ""
+    setup: str = ""
+
+    def guest_origin(self, student: str = "") -> str:
+        if "{student}" in self.origin:
+            if not re.fullmatch(r"[A-Za-z0-9_.-]+", student) or student in {".", ".."}:
+                raise ValueError(f"Invalid student login: {student!r}")
+            return self.origin.replace("{student}", student)
+        return self.origin
+
+
+@dataclass(frozen=True)
 class AppConfig:
     mode: str
     arch: str
@@ -59,22 +77,19 @@ class AppConfig:
     logs_dir: Path
     golden_image: Path
     golden_vars: Path
-    student_home_content: Path | None
     browser_start_page: str
     nixos_bunny_bootstrap_repo: str
     preparation_host_key: Path
     image_disk_size_gib: int
     optimize_image_size: bool
-    learning_path: Path
-    course_source: str
-    course_student_origin: str
+    repositories: dict[str, Repository]
+    deployment: dict[str, dict[str, tuple[str, ...]]]
     forgejo_host: str
     forgejo_exam_owner: str
     classroom_prefix: str
     lockdown_prefix: str
     classroom_assignments: Path
     lockdown_assignments: Path
-    lockdown_source: str
     rollout_staging_dir: Path | None
     rollout_windows_vm_directory: str
     rollout_windows_domain: str
@@ -93,22 +108,30 @@ class AppConfig:
     def assignments_file(self) -> Path:
         return self.classroom_assignments if self.mode == "classroom" else self.lockdown_assignments
 
+    def selected_repositories(self, mode: str, course: str = "") -> tuple[Repository, ...]:
+        groups = self.deployment[mode]
+        if mode != "golden" and (course == "shared" or course not in groups):
+            raise ValueError(f"No [deployment.{mode}] entry for class {course!r}")
+        names = groups.get("shared", ()) + (groups[course] if mode != "golden" else ())
+        repos = tuple(self.repositories[name] for name in dict.fromkeys(names))
+        if mode != "golden":
+            primary = "classroom" if mode == "classroom" else "source-branch"
+            if sum(repo.checkout == primary for repo in repos) != 1:
+                raise ValueError(f"[deployment.{mode}] {course}: exactly one {primary} repository required")
+        return repos
+
+    def exam_repository(self, course: str) -> Repository:
+        return next(repo for repo in self.selected_repositories("lockdown", course)
+                    if repo.checkout == "source-branch")
+
     def exam_source(self, course: str) -> Path:
-        if not re.fullmatch(r"[A-Za-z0-9_-]+", course):
-            raise ValueError(f"Invalid course: {course!r}")
-        try:
-            path = _path(self.lockdown_source.format(course=course))
-        except (KeyError, IndexError, ValueError) as exc:
-            raise ValueError(f"Invalid [lockdown].source: {self.lockdown_source!r}") from exc
-        if path.parent != (REPO_ROOT / "repos").resolve():
-            raise ValueError(f"[lockdown].source must resolve to a direct child of repos/: {path}")
-        return path
+        return self.exam_repository(course).path
 
     def exam_repo_name(self, course: str, student: str) -> str:
-        return f"{self.exam_source(course).name}_{student}"
+        return urlsplit(self.exam_origin(course, student)).path.rsplit("/", 1)[-1].removesuffix(".git")
 
     def exam_origin(self, course: str, student: str) -> str:
-        return f"https://{self.forgejo_host}/{self.forgejo_exam_owner}/{self.exam_repo_name(course, student)}.git"
+        return self.exam_repository(course).guest_origin(student)
 
     @property
     def private_devices_file(self) -> Path:
@@ -236,6 +259,82 @@ def _path(value: str, *, base: Path = REPO_ROOT) -> Path:
     return p.resolve()
 
 
+def _parse_repositories(data: dict[str, Any], host: str, owner: str):
+    raw = data.get("repositories")
+    if not isinstance(raw, dict):
+        raise ValueError("[repositories] must be a table")
+    repos = {}
+    paths = set()
+    for name in raw:
+        section = f"repositories.{name}"
+        if not re.fullmatch(r"[A-Za-z0-9_-]+", name):
+            raise ValueError(f"Invalid repository name: {name!r}")
+        item = _table(raw, name, {"path", "guest"})
+        path = _path(_required_str(item, "path", section))
+        if path in paths or path == REPO_ROOT.resolve():
+            raise ValueError(f"Duplicate repository path: {path}")
+        paths.add(path)
+        guest = _table(item, "guest", {"method", "origin", "checkout", "setup", "destination"})
+        method = _optional_str(guest, "method", section)
+        origin = _optional_str(guest, "origin", section)
+        checkout = _optional_str(guest, "checkout", section)
+        setup = _optional_str(guest, "setup", section)
+        if method == "git":
+            if name in {"NixOS-Bunny", "reference"}:
+                raise ValueError(f"Reserved guest repository name: {name}")
+            parsed = urlsplit(origin)
+            if (parsed.scheme != "https" or parsed.hostname != host.casefold()
+                    or parsed.port not in (None, 443) or parsed.username is not None
+                    or parsed.password is not None or parsed.query or parsed.fragment
+                    or not re.fullmatch(r"/[A-Za-z0-9_.-]+/[A-Za-z0-9_.{}-]+\.git", parsed.path)
+                    or any(c.isspace() for c in origin)):
+                raise ValueError(f"[{section}.guest] requires credential-free Forgejo HTTPS origin")
+            if not checkout or not re.fullmatch(r"[A-Za-z0-9_/-]+(?:[.][A-Za-z0-9_/-]+)*", checkout):
+                raise ValueError(f"[{section}.guest] invalid checkout")
+            exam = checkout == "source-branch"
+            if exam:
+                if parsed.path.split("/")[1] != owner or origin.count("{student}") != 1 or "{student}" not in parsed.path.rsplit("/", 1)[-1]:
+                    raise ValueError(f"[{section}.guest] exam origin must use {owner}/...{{student}}.git")
+            if "{" in origin.replace("{student}", "") or "}" in origin.replace("{student}", "") or (
+                    not exam and "{student}" in origin):
+                raise ValueError(f"[{section}.guest] invalid origin placeholder")
+            if setup not in ("", "learning-path") or (setup and checkout in ("classroom", "source-branch")):
+                raise ValueError(f"[{section}.guest] invalid setup profile")
+            if setup == "learning-path" and name != "MCT-Lernpfad":
+                raise ValueError("learning-path profile requires MCT-Lernpfad as repository name")
+            if "destination" in guest:
+                raise ValueError(f"[{section}.guest] Git destination is the registry name")
+        elif method == "overlay":
+            if origin or checkout or setup or guest.get("destination", "~") != "~":
+                raise ValueError(f"[{section}.guest] overlay supports only destination = '~'")
+        elif guest:
+            raise ValueError(f"[{section}.guest] method must be git or overlay")
+        repos[name] = Repository(name, path, method, origin, checkout, setup)
+
+    raw_deploy = _table(data, "deployment", {"golden", "classroom", "lockdown"})
+    deployment = {}
+    for mode in ("golden", "classroom", "lockdown"):
+        groups = raw_deploy.get(mode, {})
+        if not isinstance(groups, dict):
+            raise ValueError(f"[deployment.{mode}] must be a table")
+        deployment[mode] = {}
+        for group in groups:
+            if (mode == "golden" and group != "shared") or not re.fullmatch(r"[A-Za-z0-9_-]+", group):
+                raise ValueError(f"Invalid deployment group: {mode}.{group}")
+            names = _string_list(groups, group, f"deployment.{mode}", ())
+            if len(names) != len(set(names)):
+                raise ValueError(f"Duplicate names in deployment.{mode}.{group}")
+            for name in names:
+                if name not in repos:
+                    raise ValueError(f"Unknown repository {name!r} in deployment.{mode}.{group}")
+                repo = repos[name]
+                expected = "overlay" if mode == "golden" else "git"
+                if repo.method != expected or (mode != "classroom" and repo.checkout == "classroom") or (mode != "lockdown" and repo.checkout == "source-branch"):
+                    raise ValueError(f"Repository {name!r} cannot be deployed in {mode}")
+            deployment[mode][group] = names
+    return repos, deployment
+
+
 def load_config(path: Path = CONFIG_PATH) -> AppConfig:
     if not path.is_file():
         raise FileNotFoundError(f"Configuration not found: {path}")
@@ -243,7 +342,7 @@ def load_config(path: Path = CONFIG_PATH) -> AppConfig:
     with path.open("rb") as f:
         data = tomllib.load(f)
 
-    allowed_sections = {"workflow", "paths", "golden_image", "provisioning", "images", "shared", "classroom", "forgejo", "lockdown", "rollout", "run"}
+    allowed_sections = {"workflow", "paths", "golden_image", "provisioning", "images", "repositories", "deployment", "classroom", "forgejo", "lockdown", "rollout", "run"}
     unknown_sections = sorted(set(data) - allowed_sections)
     if unknown_sections:
         raise ValueError(f"config.toml: unknown section(s): {', '.join(unknown_sections)}")
@@ -253,7 +352,7 @@ def load_config(path: Path = CONFIG_PATH) -> AppConfig:
     golden = _table(
         data,
         "golden_image",
-        {"file", "student_home_content", "browser_start_page"},
+        {"file", "browser_start_page"},
     )
     provisioning = _table(
         data,
@@ -261,10 +360,9 @@ def load_config(path: Path = CONFIG_PATH) -> AppConfig:
         {"nixos_bunny_bootstrap_repo", "preparation_host_key"},
     )
     images = _table(data, "images", {"disk_size_gib", "optimize_image_size"})
-    shared = _table(data, "shared", {"learning_path"})
-    classroom = _table(data, "classroom", {"host_prefix", "assignments", "source", "student_origin"})
+    classroom = _table(data, "classroom", {"host_prefix", "assignments"})
     forgejo = _table(data, "forgejo", {"host", "exam_owner"})
-    lockdown = _table(data, "lockdown", {"host_prefix", "assignments", "source"})
+    lockdown = _table(data, "lockdown", {"host_prefix", "assignments"})
     rollout = _table(
         data,
         "rollout",
@@ -304,8 +402,9 @@ def load_config(path: Path = CONFIG_PATH) -> AppConfig:
         raise ValueError("config.toml: [golden_image].file must name a .qcow2 image")
     golden_vars = golden_path.with_suffix(".OVMF_VARS.fd")
 
-    home_content_raw = _optional_str(golden, "student_home_content", "golden_image")
-    student_home_content = _path(home_content_raw) if home_content_raw else None
+    forgejo_host = _required_str(forgejo, "host", "forgejo")
+    forgejo_owner = _required_str(forgejo, "exam_owner", "forgejo")
+    repositories, deployment = _parse_repositories(data, forgejo_host, forgejo_owner)
 
     staging_raw = _optional_str(rollout, "staging_dir", "rollout")
     classroom_prefix = _required_str(classroom, "host_prefix", "classroom")
@@ -325,7 +424,6 @@ def load_config(path: Path = CONFIG_PATH) -> AppConfig:
         logs_dir=logs_dir,
         golden_image=golden_path,
         golden_vars=golden_vars,
-        student_home_content=student_home_content,
         browser_start_page=_required_str(golden, "browser_start_page", "golden_image"),
         nixos_bunny_bootstrap_repo=_required_str(
             provisioning, "nixos_bunny_bootstrap_repo", "provisioning"
@@ -335,16 +433,14 @@ def load_config(path: Path = CONFIG_PATH) -> AppConfig:
         ),
         image_disk_size_gib=_positive_int(images, "disk_size_gib", "images"),
         optimize_image_size=_bool(images, "optimize_image_size", "images", True),
-        learning_path=_path(_required_str(shared, "learning_path", "shared")),
-        course_source=_required_str(classroom, "source", "classroom"),
-        course_student_origin=_required_str(classroom, "student_origin", "classroom"),
-        forgejo_host=_required_str(forgejo, "host", "forgejo"),
-        forgejo_exam_owner=_required_str(forgejo, "exam_owner", "forgejo"),
+        repositories=repositories,
+        deployment=deployment,
+        forgejo_host=forgejo_host,
+        forgejo_exam_owner=forgejo_owner,
         classroom_prefix=classroom_prefix,
         lockdown_prefix=lockdown_prefix,
         classroom_assignments=classroom_assignments,
         lockdown_assignments=lockdown_assignments,
-        lockdown_source=_required_str(lockdown, "source", "lockdown"),
         rollout_staging_dir=_path(staging_raw) if staging_raw else None,
         rollout_windows_vm_directory=_required_str(
             rollout, "windows_vm_directory", "rollout"
@@ -363,6 +459,10 @@ def load_config(path: Path = CONFIG_PATH) -> AppConfig:
         ),
     )
 
+    for mode in ("classroom", "lockdown"):
+        for course in result.deployment[mode]:
+            if course != "shared":
+                result.selected_repositories(mode, course)
     return result
 
 

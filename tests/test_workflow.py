@@ -40,8 +40,14 @@ class WorkflowTests(unittest.TestCase):
         base = config.load_config()
         self.cfg = replace(base, classroom_assignments=classroom,
                            lockdown_assignments=lockdown, classroom_prefix="bunny",
-                           lockdown_prefix="sharky", lockdown_source="repos/SA1_{course}",
+                           lockdown_prefix="sharky",
                            forgejo_exam_owner="teacher",
+                           repositories={**base.repositories, **{
+                               name: config.Repository(name, self.root / name, "git",
+                                   f"https://{base.forgejo_host}/teacher/{name}_{{student}}.git", "source-branch")
+                               for name in ("SA1_I3A", "SA1_E3A")}},
+                           deployment={**base.deployment, "lockdown": {
+                               "shared": ("MCT-Lernpfad",), "I3A": ("SA1_I3A",), "E3A": ("SA1_E3A",)}},
                            run=replace(base.run, vms_include=("*",), vms_exclude=(), dry_run=False))
 
     def test_strict_csv_and_disabled_rows(self):
@@ -102,7 +108,6 @@ class WorkflowTests(unittest.TestCase):
             self.cfg.run, vms_include=("01",), rollout_include=("02",), rollout_exclude=()))
         output = StringIO()
         with patch.object(cli, "verify_provisioning_key_pair"), \
-             patch.object(cli, "forgejo_origin", return_value="https://example.invalid/course"), \
              redirect_stdout(output):
             self.assertEqual(cli._config_check(cfg), 0)
         self.assertRegex(output.getvalue(), r"Build selection\s*: 1 VM\(s\) \(sharky01\)")
@@ -164,7 +169,7 @@ class WorkflowTests(unittest.TestCase):
                     self.assertTrue(args.dry_run)
 
     def test_forgejo_creates_empty_placeholders_without_local_sources(self):
-        cfg = replace(self.cfg, lockdown_source=str(self.root / "repos/SA1_{course}"))
+        cfg = self.cfg
         # Exercise the real create_repo method with a mocked HTTP request.
         real_client = exam.ForgejoClient("https://example.invalid", "test-token")
         with patch.object(config, "REPO_ROOT", self.root), \
@@ -192,6 +197,22 @@ class WorkflowTests(unittest.TestCase):
             self.assertEqual(cfg.exam_origin("E3A", "bob"),
                              f"https://{cfg.forgejo_host}/teacher/SA1_E3A_bob.git")
             self.assertFalse((self.root / "repos").exists())
+
+    def test_joint_exam_uses_one_source_and_distinct_student_targets(self):
+        name = "SA1_E3A-SA1N_I3A"
+        repo = config.Repository(name, self.root / name, "git",
+            f"https://{self.cfg.forgejo_host}/teacher/{name}_{{student}}.git", "source-branch")
+        cfg = replace(self.cfg, repositories={**self.cfg.repositories, name: repo},
+            deployment={**self.cfg.deployment, "lockdown": {
+                "shared": ("MCT-Lernpfad",), "I3A": (name,), "E3A": (name,)}},
+            run=replace(self.cfg.run, vms_include=("I3A",)))
+        self.assertEqual(cfg.exam_source("I3A"), cfg.exam_source("E3A"))
+        output = StringIO()
+        with patch.object(exam, "load_config", return_value=cfg), redirect_stdout(output):
+            self.assertEqual(exam.run_action(action="grant", dry_run=True, interactive=False), 0)
+        self.assertIn(f"{name}_alice", output.getvalue())
+        self.assertIn(f"{name}_bob", output.getvalue())
+        self.assertFalse(repo.path.exists())
 
     def test_forgejo_existing_repositories_are_left_unchanged(self):
         client = Mock()

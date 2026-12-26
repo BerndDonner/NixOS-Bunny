@@ -10,7 +10,6 @@ from .golden import build_golden, finalize_golden
 from .images import build_rollout_images
 from .manual_golden import manual_golden
 from .vm_build import build_vms
-from .learning_path import forgejo_origin
 from .reset import (
     reset_finalized_golden,
     reset_golden,
@@ -80,14 +79,11 @@ def _config_check(cfg: AppConfig) -> int:
     print(f"  manual golden           : {cfg.golden_image}")
     print(f"  finalized golden        : {cfg.golden_finalized_image}")
     print(f"  logs                    : {cfg.logs_dir}")
-    print(f"  student home content    : {cfg.student_home_content or '(none)'}")
     print(f"  Bunny bootstrap repo    : {cfg.nixos_bunny_bootstrap_repo}")
     print(f"  preparation host key    : {cfg.preparation_host_key}")
     print(f"  Bunny setup public key  : {cfg.provisioning_public_key}")
     print(f"  browser start page      : {cfg.browser_start_page}")
     print(f"  active host prefix      : {cfg.host_prefix}")
-    print(f"  lockdown source         : {cfg.lockdown_source}")
-    print(f"  learning path            : {cfg.learning_path}")
     print(f"  SSD staging source      : {cfg.rollout_staging_source_dir}")
     print(f"  SSD staging root        : {cfg.rollout_staging_dir or '(not configured)'}")
     if cfg.rollout_staging_dir is not None:
@@ -129,18 +125,15 @@ def _config_check(cfg: AppConfig) -> int:
         public_key=cfg.provisioning_public_key,
     )
     print("  setup key pair          : OK")
-    if cfg.student_home_content is not None and not cfg.student_home_content.is_dir():
-        print(f"WARN: student_home_content is not a directory: {cfg.student_home_content}")
-    if cfg.mode == "lockdown":
-        for course in sorted({row.raw["course"] for row in build}):
-            repo = cfg.exam_source(course)
-            if not (repo / ".git").exists():
-                print(f"WARN: configured lockdown repo is not currently available: {repo}")
-
-    try:
-        print(f"  learning path origin     : {forgejo_origin(cfg.learning_path, cfg.forgejo_host)}")
-    except (FileNotFoundError, ValueError) as exc:
-        print(f"WARN: {exc}")
+    for repo in cfg.selected_repositories("golden"):
+        print(f"  golden overlay          : {repo.name} <- {repo.path}")
+        if not repo.path.is_dir():
+            print(f"WARN: missing golden overlay: {repo.path}")
+    for course in sorted({row.raw["course"].strip() for row in build}):
+        for repo in cfg.selected_repositories(cfg.mode, course):
+            print(f"  {course:24}: {repo.name} <- {repo.path} -> {repo.origin}")
+            if not (repo.path / ".git").exists():
+                print(f"WARN: configured repo is not currently available: {repo.path}")
 
     print_run_controls(cfg)
     return 0

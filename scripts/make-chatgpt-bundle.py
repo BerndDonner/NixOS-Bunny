@@ -22,7 +22,7 @@ def git_state(repo, label):
     status = git(repo, "status", "--short")
     if status:
         print(f"WARNING: {label} has uncommitted/untracked changes; not in bundle.", file=sys.stderr)
-    return (f"=== {label} ===\npath: {label}\nbranch: {branch}\nHEAD: {head}\n"
+    return (f"=== {label} ===\npath: {repo}\nbranch: {branch}\nHEAD: {head}\n"
             f"origin: {origin}\nlocal branches:\n{branches or '  <none>'}\n"
             f"status:\n{status or '  clean'}\n\n")
 
@@ -56,13 +56,13 @@ def main():
             stage = Path(tmp) / ROOT.name
             stage.mkdir()
             states = []
-            for repo in repos:
+            for name, repo in repos:
                 assert_git_repo_root(repo)
-                label = repo.relative_to(ROOT)
+                label = "." if name == "." else f"repos/{name}"
                 if git(repo, "rev-parse", "--is-shallow-repository") == "true":
                     raise ValueError(f"{label}: shallow repository; complete history required")
                 target = (stage / f"{ROOT.name}.bundle" if repo == ROOT
-                          else stage / "repos" / f"{repo.name}.bundle")
+                          else stage / "repos" / f"{name}.bundle")
                 target.parent.mkdir(parents=True, exist_ok=True)
                 git(repo, "bundle", "create", str(target), "--branches", "HEAD")
                 states.append(git_state(repo, label))

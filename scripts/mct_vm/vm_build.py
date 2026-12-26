@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import getpass
+import json
 import shlex
 import subprocess
 import sys
@@ -10,7 +11,7 @@ from datetime import datetime
 from pathlib import Path
 
 from .artifacts import image_artifacts
-from .config import AppConfig, REPO_ROOT
+from .config import AppConfig, Repository
 from .csv_model import CsvRow, require_fields, validate_identities
 from .golden import require_clean_published_source
 from .private_devices import active_build_rows
@@ -28,16 +29,6 @@ from .runtime import (
     verify_ssh_login,
     wait_for_ssh_service,
 )
-
-
-def _format_url(template: str, *, repo: str, course: str) -> str:
-    try:
-        return template.format(repo=repo, course=course)
-    except KeyError as exc:
-        raise ValueError(
-            f"Unknown placeholder in URL template {template!r}: {exc}. "
-            "Supported placeholders are {repo} and {course}."
-        ) from exc
 
 
 def _append_log(log_path: Path, text: str) -> None:
@@ -122,6 +113,7 @@ full_name=$6
 email=$7
 bundle_path=$8
 forgejo_url=$9
+workspace=${10:-}
 repo_dir="$HOME/$repo"
 
 fail() { echo "ERROR: $*" >&2; exit 1; }
@@ -145,7 +137,7 @@ trap - EXIT
 )
 expect_config user.name "$full_name"
 expect_config user.email "$email"
-[[ "$mode" == classroom || "$mode" == lockdown ]] || fail "unknown mode: $mode"
+[[ "$mode" == classroom || "$mode" == lockdown || "$mode" == plain ]] || fail "unknown mode: $mode"
 [[ "$repo" != . && "$repo" != .. && "$repo" != */* && -n "$repo" ]] || fail "invalid repository name"
 [[ -f "$bundle_path" ]] || fail "Git bundle is missing: $bundle_path"
 [[ ! -e "$repo_dir" && ! -L "$repo_dir" ]] || fail "$repo_dir already exists; use a clean golden image"
@@ -161,7 +153,7 @@ if [[ "$mode" == classroom && "$student" != donner ]]; then
         if [[ -n "$(git bundle list-heads "$bundle_path" "refs/remotes/origin/$branch")" ]]; then
             git fetch --no-tags --update-head-ok "$bundle_path" "refs/remotes/origin/$branch:refs/heads/$branch"
         else
-            git branch "$branch" master
+            git branch "$branch" refs/heads/master
         fi
     fi
 fi
@@ -192,11 +184,15 @@ fi
 if [[ "$mode" == classroom ]]; then
     bash _config/setup.sh --student "$student"
     [[ "$(git config --local --get mct.student)" == "$student" ]] || fail "wrong repository-local student identity"
-elif [[ -f _config/setup.sh ]]; then
+elif [[ "$mode" == lockdown && -f _config/setup.sh ]]; then
     bash _config/setup.sh
 fi
 
-jq -n --arg repo "$repo" '{folders: [{path: $repo}]}' > "$HOME/MCT.code-workspace"
+if [[ -n "$workspace" ]]; then
+    printf '%s\n' "$workspace" > "$HOME/MCT.code-workspace"
+else
+    jq -n --arg repo "$repo" '{folders: [{path: $repo}]}' > "$HOME/MCT.code-workspace"
+fi
 [[ "$(git branch --show-current)" == "$branch" ]] || fail "wrong Git branch"
 [[ "$(git remote)" == origin ]] || fail "finished repository must contain only origin"
 [[ "$(git remote get-url origin)" == "$forgejo_url" ]] || fail "wrong origin URL"
@@ -219,6 +215,7 @@ vm=$2
 repo=$3
 branch=$4
 student=$5
+workspace=${6:-}
 repo_dir="$HOME/$repo"
 fail() { echo "ERROR: $*" >&2; exit 1; }
 
@@ -230,8 +227,12 @@ command -v chromium >/dev/null || fail "Chromium command is missing"
 [[ -d "$repo_dir/.git" ]] || fail "repository is missing"
 cd "$repo_dir"
 [[ "$(git branch --show-current)" == "$branch" ]] || fail "wrong Git branch"
-jq -e --arg repo "$repo" '.folders == [{"path": $repo}] and ((keys | sort) == ["folders"])' \
-    "$HOME/MCT.code-workspace" >/dev/null || fail "wrong MCT.code-workspace"
+if [[ -n "$workspace" ]]; then
+    jq -e --argjson expected "$workspace" '. == $expected' "$HOME/MCT.code-workspace" >/dev/null || fail "wrong MCT.code-workspace"
+else
+    jq -e --arg repo "$repo" '.folders == [{"path": $repo}] and ((keys | sort) == ["folders"])' \
+        "$HOME/MCT.code-workspace" >/dev/null || fail "wrong MCT.code-workspace"
+fi
 
 if [[ "$mode" == classroom ]]; then
     [[ "$(git config --local --get mct.student)" == "$student" ]] || fail "wrong repository-local student identity"
@@ -302,20 +303,15 @@ systemctl poweroff
     return script.replace("__PASSWORD__", shlex.quote(password))
 
 
-def _format_source_path(template: str, *, repo: str, course: str) -> Path:
-    rendered = _format_url(template, repo=repo, course=course)
-    path = Path(rendered).expanduser()
-    if not path.is_absolute():
-        path = REPO_ROOT / path
-    return path.resolve()
-
-
 def _prepare_repo_bundle(
     repo: Path,
     temp_dir: Path,
     *,
     label: str,
     require_clean: bool,
+    name: str | None = None,
+    fixed_branch: str | None = None,
+    mirror_origin: str | None = None,
 ) -> tuple[Path, str, str]:
     if not repo.is_dir() or not (repo / ".git").exists():
         raise FileNotFoundError(f"Configured {label} repository is not a Git repository: {repo}")
@@ -354,38 +350,62 @@ def _prepare_repo_bundle(
         text=True,
         check=False,
     ).stdout.strip()
+    if fixed_branch:
+        branch = fixed_branch
     if not branch:
         raise RuntimeError(f"{label.capitalize()} repository must have a named current branch: {repo}")
 
-    bundle = temp_dir / f"{repo.name}.bundle"
-    subprocess.run(["git", "-C", str(repo), "bundle", "create", str(bundle), "--all"], check=True)
+    name = name or repo.name
+    bundle = temp_dir / f"{name}.bundle"
+    refs = [f"refs/heads/{fixed_branch}"] if fixed_branch else ["--all"]
+    subprocess.run(["git", "-C", str(repo), "bundle", "create", str(bundle), *refs], check=True)
+    if mirror_origin:
+        ref = f"refs/heads/{branch}"
+        local = subprocess.check_output(["git", "bundle", "list-heads", str(bundle), ref], text=True).strip()
+        require_matching_mirror(mirror_origin, ref, local)
     subprocess.run(
         ["git", "-C", str(repo), "bundle", "verify", str(bundle)],
         check=True,
         stdout=subprocess.DEVNULL,
     )
-    return bundle, repo.name, branch
+    return bundle, name, branch
 
 
-def _prepare_bundles(
-    cfg: AppConfig, rows: list[CsvRow], temp_dir: Path
-) -> dict[str, tuple[Path, str, str]]:
-    result: dict[str, tuple[Path, str, str]] = {}
-    by_source: dict[Path, tuple[Path, str, str]] = {}
+def require_matching_mirror(origin: str, ref: str, local: str) -> None:
+    remote = subprocess.check_output(["git", "ls-remote", "--exit-code", origin, ref], text=True).strip()
+    if not local or local.split() != remote.split():
+        raise RuntimeError(f"Forgejo mirror {origin} does not match the bundle for {ref}. "
+                           "Publish the source branch and wait for Forgejo to synchronize.")
+
+
+def _prepare_bundles(cfg: AppConfig, rows: list[CsvRow], temp_dir: Path):
+    result = {}
+    by_name = {}
     for course in sorted({row.raw["course"].strip() for row in rows}):
-        if cfg.mode == "classroom":
-            repo_name = f"MCT_{course}"
-            source = _format_source_path(cfg.course_source, repo=repo_name, course=course)
-            if source.parent != (REPO_ROOT / "repos").resolve() or source.name != repo_name:
-                raise ValueError(f"[classroom].source must resolve to repos/{repo_name}: {source}")
-        else:
-            source = cfg.exam_source(course)
-        if source not in by_source:
-            by_source[source] = _prepare_repo_bundle(
-                source, temp_dir, label=cfg.mode, require_clean=cfg.mode == "lockdown"
-            )
-        result[course] = by_source[source]
+        entries = []
+        for repo in cfg.selected_repositories(cfg.mode, course):
+            if repo.name not in by_name:
+                fixed = repo.checkout if repo.checkout not in ("classroom", "source-branch") else None
+                by_name[repo.name] = _prepare_repo_bundle(
+                    repo.path, temp_dir, label=repo.name,
+                    require_clean=repo.checkout != "classroom", name=repo.name,
+                    fixed_branch=fixed, mirror_origin=repo.origin if repo.setup == "learning-path" else None,
+                )
+            entries.append((repo, *by_name[repo.name]))
+        result[course] = entries
     return result
+
+
+def _guest_branch(repo: Repository, student: str, source_branch: str) -> str:
+    if repo.checkout == "classroom":
+        return "master" if student == "donner" else student
+    if repo.checkout == "source-branch":
+        return source_branch
+    return repo.checkout
+
+
+def _workspace(repos: list[Repository]) -> str:
+    return json.dumps({"folders": [{"path": repo.name} for repo in repos if repo.setup != "learning-path"]})
 
 
 def _describe_row(cfg: AppConfig, row: CsvRow) -> None:
@@ -396,18 +416,11 @@ def _describe_row(cfg: AppConfig, row: CsvRow) -> None:
     print(f"  output    : {artifacts.qcow2(cfg.vm_artifacts_dir)}")
     print(f"  identity  : {row.raw['full_name']} <{row.raw['email']}> / {student}")
     print(f"  course    : {course}")
-    if cfg.mode == "classroom":
-        repo = f"MCT_{course}"
-        source = _format_source_path(cfg.course_source, repo=repo, course=course)
-        forgejo_url = _format_url(cfg.course_student_origin, repo=repo, course=course)
-        print(f"  repository: {repo}")
-        print(f"  source    : {source} (local Git repo)")
-        print(f"  origin    : {forgejo_url} (configured only; no login/push)")
-        print(f"  branch    : {'master' if student == 'donner' else student}")
-    else:
-        exam_remote = cfg.exam_origin(course, student)
-        print(f"  repository: {cfg.exam_source(course)} (local Git repo)")
-        print(f"  origin    : {exam_remote} (configured only; no login/push)")
+    for repo in cfg.selected_repositories(cfg.mode, course):
+        print(f"  repository: {repo.name} <- {repo.path}")
+        print(f"  origin    : {repo.guest_origin(student)} (configured only; no login/push)")
+        print(f"  branch    : {_guest_branch(repo, student, '(local current branch)')}")
+    if cfg.mode == "lockdown":
         print(f"  final Nix : .#{row.vm}")
 
 
@@ -438,7 +451,6 @@ def build_vms(cfg: AppConfig) -> int:
 
     print(f"Build VMs from finalized golden ({cfg.mode})")
     print(f"  source: {cfg.golden_finalized_image}")
-    print(f"  learning path: {cfg.learning_path}")
     for row in rows:
         _describe_row(cfg, row)
 
@@ -464,7 +476,6 @@ def build_vms(cfg: AppConfig) -> int:
         return 0
 
     configuration_revision = require_clean_published_source(cfg, command="build-vms")
-    learning_origin = learning_path.forgejo_origin(cfg.learning_path, cfg.forgejo_host)
     root_password = _prompt_lockdown_password() if cfg.mode == "lockdown" else None
     timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     run_log_dir = cfg.logs_dir / f"build-vms-{cfg.mode}-{timestamp}"
@@ -475,14 +486,9 @@ def build_vms(cfg: AppConfig) -> int:
 
     with tempfile.TemporaryDirectory(prefix="mct-vm-bundles-") as temp_name:
         bundles = _prepare_bundles(cfg, pending, Path(temp_name))
-        learning_dir = Path(temp_name) / "learning-path"
-        learning_dir.mkdir()
-        learning_bundle, _, learning_branch = _prepare_repo_bundle(
-            cfg.learning_path, learning_dir, label="learning path", require_clean=True,
-        )
-        print(f"Learning path bundle ready: {learning_branch} -> {learning_origin}")
-        for course, (_bundle, name, branch) in bundles.items():
-            print(f"{cfg.mode.capitalize()} repository bundle ready: {name} ({branch}, course {course})")
+        for course, entries in bundles.items():
+            for _repo, _bundle, name, branch in entries:
+                print(f"Repository bundle ready: {name} ({branch}, course {course})")
 
         built_count = 0
         for index, row in enumerate(pending, start=1):
@@ -554,43 +560,38 @@ def build_vms(cfg: AppConfig) -> int:
                 if actual_hostname != vm:
                     raise RuntimeError(f"hostname after reboot is {actual_hostname!r}, expected {vm!r}")
 
-                bundle, repo_name, repo_branch = bundles[course]
-                if cfg.mode == "classroom":
-                    repo_branch = "master" if student == "donner" else student
-                    forgejo_url = _format_url(cfg.course_student_origin, repo=repo_name, course=course)
-                else:
-                    forgejo_url = cfg.exam_origin(course, student)
-                print(f"[{vm}] installing {repo_name} ({repo_branch})...")
-                remote_bundle = "/tmp/mct-repo.bundle"
-                _copy_binary_via_ssh(
-                    source=bundle, remote_path=remote_bundle,
-                    key=cfg.preparation_host_key, log_path=vm_log,
-                )
-                _run_logged(
-                    remote_script_command(cfg.preparation_host_key, [
-                        cfg.mode, repo_name, repo_branch, course, student, full_name,
-                        email, remote_bundle, forgejo_url,
-                    ]),
-                    log_path=vm_log, input_text=_provision_repo_script(),
-                )
-                _run_logged(
-                    remote_script_command(cfg.preparation_host_key, [
-                        cfg.mode, vm, repo_name, repo_branch, student,
-                    ]),
-                    log_path=vm_log, input_text=_validate_guest_script(),
-                )
-                print(f"[{vm}] preparing shared learning path and native viewer...")
-                remote_learning_bundle = "/tmp/mct-learning-path.bundle"
-                _copy_binary_via_ssh(
-                    source=learning_bundle, remote_path=remote_learning_bundle,
-                    key=cfg.preparation_host_key, log_path=vm_log,
-                )
-                _run_logged(
-                    remote_script_command(cfg.preparation_host_key, [
-                        remote_learning_bundle, learning_branch, learning_origin, cfg.nix_system,
-                    ]),
-                    log_path=vm_log, input_text=learning_path.provision_script(),
-                )
+                workspace = _workspace([entry[0] for entry in bundles[course]])
+                for repo, bundle, repo_name, source_branch in bundles[course]:
+                    repo_branch = _guest_branch(repo, student, source_branch)
+                    forgejo_url = repo.guest_origin(student)
+                    print(f"[{vm}] installing {repo_name} ({repo_branch})...")
+                    remote_bundle = "/tmp/mct-repo.bundle"
+                    _copy_binary_via_ssh(
+                        source=bundle, remote_path=remote_bundle,
+                        key=cfg.preparation_host_key, log_path=vm_log,
+                    )
+                    if repo.setup == "learning-path":
+                        _run_logged(
+                            remote_script_command(cfg.preparation_host_key, [
+                                remote_bundle, repo_branch, forgejo_url, cfg.nix_system,
+                            ]),
+                            log_path=vm_log, input_text=learning_path.provision_script(),
+                        )
+                        continue
+                    provision_mode = cfg.mode if repo.checkout in ("classroom", "source-branch") else "plain"
+                    _run_logged(
+                        remote_script_command(cfg.preparation_host_key, [
+                            provision_mode, repo_name, repo_branch, course, student, full_name,
+                            email, remote_bundle, forgejo_url, workspace,
+                        ]),
+                        log_path=vm_log, input_text=_provision_repo_script(),
+                    )
+                    _run_logged(
+                        remote_script_command(cfg.preparation_host_key, [
+                            provision_mode, vm, repo_name, repo_branch, student, workspace,
+                        ]),
+                        log_path=vm_log, input_text=_validate_guest_script(),
+                    )
                 if cfg.mode == "classroom":
                     if cfg.optimize_image_size:
                         _run_logged(
