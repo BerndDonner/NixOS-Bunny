@@ -22,7 +22,8 @@ def git_state(repo, label):
     status = git(repo, "status", "--short")
     if status:
         print(f"WARNING: {label} has uncommitted/untracked changes; not in bundle.", file=sys.stderr)
-    return (f"=== {label} ===\npath: {repo}\nbranch: {branch}\nHEAD: {head}\n"
+    return (f"=== {label} ===\npath: {label}\ncheckout-path: {os.path.relpath(repo, ROOT)}\n"
+            f"branch: {branch}\nHEAD: {head}\n"
             f"origin: {origin}\nlocal branches:\n{branches or '  <none>'}\n"
             f"status:\n{status or '  clean'}\n\n")
 
