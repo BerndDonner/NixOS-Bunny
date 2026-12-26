@@ -18,15 +18,21 @@ if [[ ! -x "$interp" || "$interp" != /nix/store/*-glibc-*/lib/"$loader" ]]; then
     exit 1
 fi
 
-data_dir="$(arduino-cli config get directories.data)"
+# Allow the teacher to select the extension's actual data directory.
+data_dir="${MCT_AVR_DATA_DIR:-}"
+if [[ -z "$data_dir" ]]; then
+    data_dir="$(arduino-cli config get directories.data)"
+fi
 if [[ "$data_dir" != /* || "$data_dir" == *$'\n'* ]]; then
     echo "Invalid Arduino data directory: $data_dir" >&2
     exit 1
 fi
 
 shopt -s nullglob
+found=0
 for toolchain in "$data_dir"/packages/arduino/tools/avr-gcc/*; do
     [[ -d "$toolchain" && -x "$toolchain/bin/avr-g++" ]] || continue
+    found=$((found + 1))
 
     (
         # Serialize our own patch runs. Do not patch during platform installation
@@ -64,7 +70,7 @@ for toolchain in "$data_dir"/packages/arduino/tools/avr-gcc/*; do
             IFS=: read -r -a entries <<< "$old_rpath"
             for entry in "${entries[@]}"; do
                 case "$entry" in
-                    /nix/store/*-glibc-*/lib) continue ;;
+                    ""|/nix/store/*-glibc-*/lib) continue ;;
                 esac
                 new_rpath+=":$entry"
             done
@@ -81,3 +87,7 @@ for toolchain in "$data_dir"/packages/arduino/tools/avr-gcc/*; do
         printf 'AVR-GCC %s: OK (%s executables patched)\n' "${toolchain##*/}" "$count"
     ) 9>"$toolchain/.mct-patch.lock"
 done
+
+if (( found == 0 )); then
+    printf 'No installed Arduino AVR-GCC toolchain in %s (normal before board installation).\n' "$data_dir"
+fi

@@ -11,14 +11,19 @@ let
     '';
   };
 
+  vscodePreflight = pkgs.writeShellApplication {
+    name = "mct-vscode-preflight";
+    runtimeInputs = [ pkgs.coreutils ];
+    text = builtins.readFile ./scripts/mct-vscode-preflight.sh;
+  };
+
   # Native editor for every VM (classroom/lockdown, amd64/arm64). The launch
   # hook also covers the desktop entry, not only an interactive dev shell.
   nativeVscode = pkgs.vscode.overrideAttrs (old: {
     nativeBuildInputs = (old.nativeBuildInputs or [ ]) ++ [ pkgs.makeWrapper ];
     postFixup = (old.postFixup or "") + ''
       wrapProgram "$out/bin/code" \
-        --run '${serialMonitorFix}/bin/mct-patch-serial-monitor || echo "WARNING: run mct-patch-serial-monitor manually" >&2' \
-        --run '${avrFix}/bin/mct-patch-avr || echo "WARNING: run mct-patch-avr manually" >&2'
+        --run '${vscodePreflight}/bin/mct-vscode-preflight ${serialMonitorFix}/bin/mct-patch-serial-monitor ${avrFix}/bin/mct-patch-avr || echo "WARNING: native VS Code preflight failed" >&2'
 
       # Some upstream desktop launchers use the binary directly. Keep the
       # package's original metadata and arguments, but always use our wrapper.
