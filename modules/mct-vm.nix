@@ -169,7 +169,6 @@ in {
     ]
   );
 
-  boot.initrd.systemd.enable = true;
 
   # --- Desktop: KDE Plasma (Wayland default; X11 selectable)
   services.xserver.enable = true;
