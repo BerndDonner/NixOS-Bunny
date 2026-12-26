@@ -52,32 +52,118 @@ known classroom workaround remains: clone on a local drive and then move the
 complete repository to the network drive. Disabling automatic maintenance only
 reduces later surprise repack operations.
 
-## Teacher repository tools
+## Teacher repositories and deployments
+
+Keep independent working copies side-by-side, normally in `~/GitHub/`:
+
+```text
+GitHub/
+  NixOS-Bunny/
+  MCT-Lernpfad/         # canonical GitHub working copy
+  MCT_I3A/
+  MCT_E3A/
+  SA1_I3A/
+  MCT_AP26/
+  MCT-Template/
+  golden-files-to-copy/
+```
+
+The previous `NixOS-Bunny/repos/` directory is no longer used. No symlinks,
+Git submodules, extra local mirror clone or recurring migration logic are needed.
+Move existing independent checkouts as complete directories, not by cloning
+over them. Keep their local branches, remotes, uncommitted changes and reflogs.
+For MCT-Lernpfad, retain the existing GitHub checkout and retire the old mirror
+only after reviewing its local changes and confirming its refs are preserved.
+
+`scripts/config/config.toml` is the single semester inventory. Each
+`[repositories.<name>]` defines the local `path` (relative to NixOS-Bunny,
+or absolute). A missing `guest` table means teacher-only. For example:
+
+```toml
+[repositories.MCT-Lernpfad]
+path = "../MCT-Lernpfad"
+guest = { method = "git", origin = "https://forgejo.meisterk.de/Microcontrollertechnik/MCT-Lernpfad.git", checkout = "master", setup = "learning-path" }
+
+[repositories.MCT_I3A]
+path = "../MCT_I3A"
+guest = { method = "git", origin = "https://forgejo.meisterk.de/Microcontrollertechnik/MCT_I3A.git", checkout = "classroom" }
+
+[repositories.golden-files-to-copy]
+path = "../golden-files-to-copy"
+guest = { method = "overlay", destination = "~" }
+
+[deployment.golden]
+shared = ["golden-files-to-copy"]
+
+[deployment.classroom]
+shared = ["MCT-Lernpfad"]
+I3A = ["MCT_I3A"]
+E3A = ["MCT_E3A"]
+
+[deployment.lockdown]
+shared = ["MCT-Lernpfad"]
+I3A = ["SA1_I3A"]
+```
+
+The full current configuration contains all referenced repository entries.
+A deployment consists of the stage's `shared` list plus the selected row's
+class list (exact CSV class key); a repeated repository between the two
+lists is installed only once. There is deliberately no separate shared
+deployment stage. Only golden overlays may use `method = "overlay"`.
+They are applied in listed order from the local tree, including uncommitted
+files; overlapping overlay paths are overwritten in order. Git deliveries
+use the registry name as the home-directory name and an explicit
+credential-free HTTPS origin on the configured Forgejo host, independent
+of the teacher's local remote(s). Checkout policies:
+
+- `classroom`: restore the teacher's master or the personal student branch,
+  with required classroom setup (exactly one primary per mapped class).
+- `source-branch`: use the named current local source branch for a lockdown
+  exam (exactly one primary per mapped class); origin contains `{student}`.
+- A fixed branch such as `master`: transfer only that committed branch for
+  supplemental Git repositories. The optional `setup = "learning-path"`
+  retains the native viewer's special offline preparation.
+
+Supplemental Git repositories may be selected in either VM mode; ordinary
+ones appear in the workspace alongside the primary, while the learning path
+uses its own directory/viewer. A source used by several classes is bundled
+once per build. Unknown entries or missing selected class mappings fail
+instead of falling back to inferred repo names. No teacher credentials or
+local remotes are copied into guests. Windows staging never needs the local
+source checkouts.
+
+### Teacher repository tools
 
 From the repository root (or invoke the scripts by path from elsewhere):
 
 ```sh
+./scripts/repo-status.py
 ./scripts/pull-repos.py
 ./scripts/make-chatgpt-bundle.py [output.zip]
 ```
 
-Both tools handle this repository and the independent Git repositories directly
-under `repos/`. They require only Python 3 and Git.
+These tools handle NixOS-Bunny and all entries in `[repositories]`, including
+teacher-only candidates, not unrelated checkouts under GitHub. They require
+Python 3 and Git. `repo-status.py` is read-only and shows branch, HEAD, local
+remote names, status, guest delivery and deployment membership. Missing
+inventory checkouts are reported, even if not selected for a VM.
 
-`pull-repos.py` fetches configured remotes and fast-forwards existing local
-branches to their remote upstreams where possible. Ahead branches are kept;
-branches without remote upstreams are skipped. Divergence, missing upstreams,
-blocked worktrees, and fetch failures are reported with a nonzero exit status;
-other branches/repositories are still processed where safe. No checkout, push,
-automatic merge commit, rebase or stash is performed. Run without concurrent
-Git operations on these repositories.
+`pull-repos.py` fetches configured local remotes and fast-forwards existing
+local branches to their remote upstreams where possible. Ahead branches are
+kept; branches without remote upstreams are skipped. Divergence, missing
+upstreams, blocked worktrees and fetch failures are reported with a nonzero
+exit status; other branches/repositories are still processed where safe.
+No checkout, push, automatic merge commit, rebase or stash is performed.
+Run without concurrent Git operations on these repositories.
 
-`make-chatgpt-bundle.py` is independent of the pull tool and does not fetch.
-It exports one Git bundle per repository (all local branches plus HEAD, with
-reachable history), together with `GIT-STATE.txt`, into a ZIP. Remote-only refs,
-uncommitted changes and untracked files are not included. Historical committed
-content, including personal data, may be included: review before sharing.
-Run the pull tool first yourself if an up-to-date export is needed.
+`make-chatgpt-bundle.py` does not fetch. It exports one Git bundle per
+repository (all local branches plus HEAD, with reachable history), together
+with `GIT-STATE.txt`, into a ZIP. The archive's virtual `repos/*.bundle`
+layout is retained for portability; it is not the physical checkout layout.
+Remote-only refs, uncommitted changes and untracked files are not included.
+Historical committed content, including personal data, may be included:
+review before sharing. Run the pull tool first yourself if an up-to-date
+export is needed.
 
 ## Recovery aliases
 
@@ -186,8 +272,8 @@ the normal commands above. `reset-golden` is the only reset that creates a
 backup first, because the manual golden contains work that is not reproducible.
 
 The active mode and architecture are selected under `[workflow]`.
-Each mode has a host prefix, an assignment CSV and a repository source in
-`config.toml`. Assignment paths are relative to `scripts/config/`; other relative paths are
+Each mode has a host prefix and an assignment CSV; its repository selection
+is in `[deployment.<mode>]` in `config.toml`. Assignment paths are relative to `scripts/config/`; other relative paths are
 resolved as documented in `config.toml`. The exact CSV header is
 `pcname,id,course,forgejo,full_name,email,windows_user`. IDs are two-digit strings; the
 hostname is the mode's prefix plus the ID. Prefix the PC field with `#` to
@@ -212,10 +298,10 @@ There is no second `.state` database. Final artifact names are success markers;
 work-in-progress files use an explicit temporary infix:
 
 ```text
-golden-26.05.building.qcow2    automatic preparation + manual GUI work
-golden-26.05.qcow2             protected, powered-off manual golden
-golden-26.05.finalizing.qcow2  disposable finalization copy
-golden-26.05.finalized.qcow2   source accepted by build-vms
+golden-26.11.building.qcow2    automatic preparation + manual GUI work
+golden-26.11.qcow2             protected, powered-off manual golden
+golden-26.11.finalizing.qcow2  disposable finalization copy
+golden-26.11.finalized.qcow2   source accepted by build-vms
 
 <golden-name>/bunny00.building.qcow2  interrupted/in-progress VM build
 <golden-name>/bunny00.qcow2           successfully built classroom VM
@@ -249,19 +335,21 @@ identical.
 1. runs `nix build .#qcow2 --no-link --print-out-paths`;
 2. copies the single QCOW2 build result to
    `golden-*.building.qcow2` using reflink/sparse copying where supported;
-3. starts that image visibly with provisioning SSH;
-4. overlays the configured student-home content recursively, including dotfiles,
+3. starts a headless preparation boot with provisioning SSH;
+4. overlays the repositories selected by `[deployment.golden].shared` recursively, including dotfiles,
    while excluding Git management metadata (`.git`, `.gitignore`, `.gitattributes`,
    `.gitmodules`);
-5. leaves the VM running for the deliberate manual setup.
+5. shuts down the automatic preparation boot and starts the visible VM for
+   deliberate manual setup.
 
 Run `./scripts/mct-vm.py manual-golden` on the build host while working in
 the visible VM. The interactive checklist reads its tasks from
 [doc/golden-manual-checklist.md](doc/golden-manual-checklist.md).
 Use Up/Down to select a task, Space to toggle it, and q to quit.
 Progress is not saved and the checklist does not modify the VM.
-The student-home overlay is maintained in
-[golden-files-to-copy](https://github.com/BerndDonner/golden-files-to-copy).
+The student-home overlay is maintained in the configured
+`../golden-files-to-copy` working copy (its actual origin is
+[BerndDonner/bunny-files-to-copy](https://github.com/BerndDonner/bunny-files-to-copy)).
 
 Shut the VM down cleanly after completing the manual work. The `.building`
 file contains the manual work until `finalize-golden` promotes it to the
@@ -280,13 +368,13 @@ that point on the manual golden is protected: finalization always **copies**,
 never renames or modifies, the stable manual QCOW2/UEFI pair:
 
 ```text
-golden-26.05.qcow2
+golden-26.11.qcow2
         | COPY
         v
-golden-26.05.finalizing.qcow2
+golden-26.11.finalizing.qcow2
         | cleanup + Chromium policy + fstrim + clean shutdown
         v
-golden-26.05.finalized.qcow2
+golden-26.11.finalized.qcow2
 ```
 
 A failed `.finalizing` copy is disposable; a retry starts again from the
@@ -317,8 +405,8 @@ with a dirty or incompatible checkout fails rather than silently discarding
 changes. Later manual Git operations can use the normal tracking branch.
 Already finished VM pairs remain skipped; reset them explicitly to rebuild.
 
-For classroom mode, `build-vms` uses the local course repository configured under
-`[classroom].source` (normally `repos/MCT_<course>`). It creates a local Git bundle
+For classroom mode, `build-vms` uses the primary course repository selected by
+`[deployment.classroom]` and the assignment row's class. It creates a local Git bundle
 from the committed refs and configures Forgejo as the only final remote. A dirty
 index/worktree is allowed: `build-vms` prints a warning and excludes uncommitted
 and untracked changes from the bundle. No GitHub bootstrap is involved for the
@@ -331,8 +419,8 @@ during image creation. If the remote student branch already exists, normal
 The classroom setup script is required. Existing student branches are restored
 from the bundle before running it.
 
-For lockdown, the source is selected per course from `[lockdown].source`
-(e.g. `repos/SA1_{course}`). Each source must be a clean local Git
+For lockdown, the primary source is selected from `[deployment.lockdown]`
+(e.g. `I3A = ["SA1_I3A"]`). Each source must be a clean local Git
 repository with a named current branch when `build-vms` runs. All refs are
 bundled. The exam repository is copied into the VM and configured with its
 personal Forgejo HTTPS origin. Local branches and tags are restored; each
@@ -340,7 +428,12 @@ exam branch is configured to push to the same-named branch on origin. The
 remote need not exist during the build; see
 [Forgejo exam repositories](#create-per-student-forgejo-exam-repositories)
 for the shared naming convention. The optional `_config/setup.sh` runs after
-checkout. Both modes update `~/MCT.code-workspace`.
+checkout. The classroom setup also links the course's Donner Arduino library into
+`~/Documents/Arduino/libraries/Donner` (or its explicit sketchbook override).
+This library setup is separate from the native host-compiler patches.
+Both modes update `~/MCT.code-workspace`. Resets use fully qualified
+`refs/heads/<branch>` because a student branch name may also be the name of
+a tracked directory.
 
 The first rebuild targets `sharkyXX-prepare` with hostname `sharkyXX`.
 After repository provisioning, the last SSH session switches to the
@@ -412,18 +505,38 @@ in either order; neither requires the other to exist yet. Existing private
 repositories with administrative access are left unchanged, not emptied or
 reinitialized.
 
-The `[lockdown].source` template is shared by the VM builder and Forgejo
-administration. For example, `repos/SA1_{course}` resolves to
-`repos/SA1_I3A` for I3A. Both tools derive the remote name from the basename
-of that path plus `_` and the student's Forgejo login from the assignment CSV:
-`SA1_I3A_<login>`. The VM receives the origin
-`https://<host>/<exam_owner>/SA1_I3A_<login>.git` with upstream tracking
-configured locally. Keep the resolved source basename, Forgejo host, exam owner
-and student login consistent between remote creation and VM provisioning,
-regardless of which happens first. Only `build-vms` requires the local exam
-source to be an actual clean Git repository. The same empty placeholder can
-receive a different version of an exam (e.g. a make-up exam); once it contains
-commits, ordinary Git history compatibility rules apply.
+The VM builder and Forgejo administration use the same primary exam registry
+entry and its explicit `guest.origin` template. For example
+`https://forgejo.meisterk.de/donner/SA1_I3A_{student}.git` yields
+`SA1_I3A_<login>` for each active assignment row. Only `build-vms` needs the
+clean local source repository. The same empty placeholder can receive a
+different version of an exam; once it contains commits, ordinary Git history
+compatibility rules apply.
+
+For the planned 15 January 2027 joint exam (1. Schulaufgabe E3A / 1. Nachtermin I3A),
+once the actual exam is ready, add:
+
+```toml
+[repositories.SA1_E3A-SA1N_I3A]
+path = "../SA1_E3A-SA1N_I3A"
+guest = { method = "git", origin = "https://forgejo.meisterk.de/donner/SA1_E3A-SA1N_I3A_{student}.git", checkout = "source-branch" }
+```
+
+Then replace the lockdown class assignments in the deployment table:
+
+```toml
+[deployment.lockdown]
+shared = ["MCT-Lernpfad"]
+I3A = ["SA1_E3A-SA1N_I3A"]
+E3A = ["SA1_E3A-SA1N_I3A"]
+```
+
+Keep each student's real class, stable ID and Forgejo login in the assignment
+CSV; only actual exam participants are active. Both classes use one source,
+with separate private repositories per login. Review PC mappings (including
+the two I3A make-up students) and use `create-repos --dry-run` before making
+placeholders. No January exam repository or assignment is created by the
+26.11 update itself. No extra exam-session IDs or image archive are required.
 
 On the teacher's preparation host, enter the management DevShell to load
 `FORGEJO_TOKEN` from the central SOPS secret set `forgejo` in NixOS-Config.
@@ -463,11 +576,16 @@ resolution leaves that endpoint blocked rather than opening the network.
 
 ### Shared learning path
 
-Both VM modes use `[shared].learning_path` (`repos/MCT-Lernpfad`). The local
-checkout must be clean and have a named current branch. Configure its Forgejo
-mirror as a Git remote with a credential-free HTTPS URL on `[forgejo].host`;
-exactly one distinct matching URL is required. The VM uses that URL as `origin`
-and tracks the selected branch. No teacher credentials are copied.
+Both VM modes currently select MCT-Lernpfad in their own `shared` lists.
+On kitty/tracy use the canonical GitHub checkout `../MCT-Lernpfad` and
+its normal GitHub origin. Forgejo creates and updates its server-side mirror;
+there is no reason to add another remote to the teacher's GitHub checkout.
+The VM receives only the explicitly configured Forgejo HTTPS origin and
+tracks `master`. The local working tree must be clean; the bundle uses the
+configured branch, not necessarily the teacher's current branch. A teacher-side
+`git ls-remote` preflight checks that the bundle's exact branch commit matches
+the published mirror (publish and wait for Forgejo synchronization on mismatch).
+No teacher Git credentials or GitHub remote for the learning path are copied.
 
 `build-vms` transfers the Git bundle, builds the native viewer and retains its
 output and locked flake inputs as GC roots. It also checks that a new commit
@@ -483,7 +601,8 @@ git pull
 nix run
 ```
 
-The mirror must contain the selected branch and allow the student's read access.
+The mirror must allow the student's read access. The mirror check verifies
+the published commit, not the individual student's permission.
 Content-only updates are supported; changes to `app/`, `flake.nix`, or
 `flake.lock` may require a new build, which is not supported during lockdown.
 The real graphical launch and pull under the active firewall must be checked
@@ -584,7 +703,7 @@ sudo systemctl restart mct-bootstrap-nixos-bunny.service
 - `modules/mct-vm.nix` — system/desktop/VM configuration
 - `modules/home/student.nix` — Home Manager entry point for `student`
 - `modules/home/modules/git.nix` — global Git defaults and recovery aliases
-- `[golden_image].student_home_content` — explicit source tree copied into the student home before the manual phase
+- `[repositories]` / `[deployment]` — local inventory, guest origins and mode/class selections
 - `scripts/mct_vm/golden.py` — golden build/finalization and protected-copy lifecycle
 - `scripts/mct_vm/vm_build.py` — atomic per-VM classroom/lockdown builds
 - `scripts/mct_vm/artifacts.py` — final/temporary VM artifact names and checksum sidecars
@@ -593,6 +712,50 @@ sudo systemctl restart mct-bootstrap-nixos-bunny.service
 - `scripts/mct-vm.py` — single entry point for image preparation and rollout
 - `scripts/flake.nix` — separate development shell for the management tools
 - `scripts/config/rollout-bunny.sops.csv`, `scripts/config/rollout-sharky.sops.csv` — encrypted assignment inputs
+
+## Native VS Code and NixOS 26.11
+
+All Bunny and Sharky configurations, including the preparation configuration,
+use the same 26.11 nixpkgs and Home Manager pins. The existing `system.stateVersion`
+and `home.stateVersion` remain 26.05 deliberately, preserving compatibility
+defaults. The ARM image path retains Disko; it has not been validated on 26.11.
+
+The VM uses native `pkgs.vscode` on AMD64 and ARM64, not `vscode-fhs`.
+`modules/native-arduino-vscode.nix` wraps `code` and the KDE desktop
+launchers. Each launch runs the system-provided `mct-patch-serial-monitor`
+and `mct-patch-avr` with the VM's own Nixpkgs libraries:
+
+- AVR: patch only dynamic host executables downloaded with Arduino AVR-GCC,
+  setting their Nix glibc interpreter/RPATH and checking the ATmega328P
+  compiler preprocessing probe. This enables direct compiler use by
+  IntelliSense.
+- Serial Monitor: patch matching-architecture, non-musl Node bindings
+  inside the user-installed extension to find Nix `libstdc++.so.6`.
+- Both root their runtime dependencies against garbage collection. No
+  FHS container, global LD_LIBRARY_PATH or private NixOS-Config input is needed.
+
+The launch hook runs before the editor starts, not after an extension/board
+download within an already running editor. Close all VS Code windows/processes
+after first installation or upgrades and restart via KDE or `code`. The
+latest launch diagnostic is
+`${XDG_STATE_HOME:-$HOME/.local/state}/mct/vscode-patches.log`.
+Patcher failures are logged and do not prevent VS Code from opening. To
+diagnose manually from Konsole:
+
+```sh
+arduino-cli config get directories.data
+mct-patch-avr
+mct-patch-serial-monitor
+cat ~/.local/state/mct/vscode-patches.log
+```
+
+If Maker Workshop uses a different data directory, inspect its CLI/board
+configuration and run `MCT_AVR_DATA_DIR=/actual/path mct-patch-avr` with the
+actual directory; the default CLI path is not a discovery mechanism for
+arbitrary alternative extension configurations. Prefer matching CLI data
+directories. Test actual IntelliSense, compile, USB upload and serial output
+in a fresh Golden. ARM64 is explicitly a most-likely, untested runtime path.
+See [the manual checklist](doc/golden-manual-checklist.md).
 
 ## Tests
 

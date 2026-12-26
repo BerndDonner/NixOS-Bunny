@@ -15,8 +15,10 @@ Bei Fragen zur Systemkonfiguration von `kitty` kannst du die vollständige NixOS
 - Die Patcher nutzen ausschließlich die eigenen Bunny-nixpkgs-Pins. Die
   Extension bleibt vom Benutzer verwaltet; kein globales LD_LIBRARY_PATH.
   Nach der ersten Board-/Extension-Installation oder einem Update VS Code
-  vollständig schließen, `mct-patch-avr` bzw. `mct-patch-serial-monitor`
-  ausführen und wieder starten. Die Golden-Checkliste muss Upload, IntelliSense
+  vollständig schließen und wieder starten. Beide Patcher werden beim
+  Start über KDE oder `code` automatisch ausgeführt; Diagnostik steht in
+  `~/.local/state/mct/vscode-patches.log` (bzw. XDG_STATE_HOME).
+  Manuell sind `mct-patch-avr` und `mct-patch-serial-monitor` verfügbar. Die Golden-Checkliste muss Upload, IntelliSense
   und Serial Monitor praktisch prüfen.
 - ARM64 ist ein bewusst ungetesteter Most-likely-Codepfad. Arduino liefert
   AVR-GCC für AArch64, der Loader ist `ld-linux-aarch64.so.1`; Maker Workshop
@@ -27,3 +29,32 @@ Bei Fragen zur Systemkonfiguration von `kitty` kannst du die vollständige NixOS
 - Die Golden-VM und die Prüfungs-VM werden weiterhin getrennt vorbereitet;
   Firewall, Benutzerrechte und Rollout-Verfahren werden durch diesen Wechsel
   nicht verändert. Vor Prüfungseinsatz die jeweilige Golden-Checkliste testen.
+
+## Repository-Inventar und VM-Auswahl
+
+- `scripts/config/config.toml` ist die einzige Semester-Vorauswahl:
+  `[repositories.<name>]` enthält den lokalen Pfad und optional die
+  Guest-Konfiguration; `[deployment.golden|classroom|lockdown]` wählt
+  `shared` und die exakten CSV-Klassen. Keine Repositories in `repos/`
+  suchen, keine Symlinks/Submodule und keine dauerhafte Migration einbauen.
+- Repositories auf kitty/tracy sind eigenständige Geschwister von NixOS-Bunny.
+  MCT-Lernpfad wird nur im GitHub-Checkout bearbeitet; Forgejo erstellt den
+  Mirror serverseitig. Der VM-Origin stammt ausschließlich aus der
+  Guest-Konfiguration. Der Mirror-Commit muss vor dem VM-Bau mit dem
+  ausgewählten lokalen Branch übereinstimmen.
+- Die Klassenzuordnung bleibt unabhängig von der Prüfung: ein identisches
+  Prüfungsrepo kann in beiden Klassen verwendet werden (15.01.2027:
+  SA1_E3A-SA1N_I3A). Keine Umstellung des bestehenden Unterrichts-Git-Workflows.
+  `forgejo-exam.py` nutzt alle aktiven Prüfungsteilnehmer, nicht die
+  temporären Build-Selektoren. Keine Studentendaten in Beispielen.
+- Git-Ref und gleichnamiger Dateipfad können kollidieren: bei einem Reset
+  den vollqualifizierten Branch-Ref verwenden, Regression mit echtem
+  gleichnamigem Schülerverzeichnis erhalten.
+- Alle VM-Systeme nutzen 26.11. `system.stateVersion` und
+  `home.stateVersion` bleiben beabsichtigt bei 26.05. Die privaten Kurs-Flakes
+  und die separate Verwaltungsshell nicht mit der VM-Flake verwechseln.
+  Vor Freigabe auf beiden Architekturen die Image-Ableitungen evaluieren,
+  AMD64 real bauen und booten; ARM64 ohne Hardware ausdrücklich nicht als
+  getestet bezeichnen.
+- Nach Änderungen an Repo-Auswahl, Provisionierung oder VM-Konfiguration
+  README, TODO, Golden-Checkliste und die betroffenen Tests mitpflegen.

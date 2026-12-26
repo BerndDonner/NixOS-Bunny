@@ -17,6 +17,14 @@ it and the PC name are required for school staging/rollout, not for private-devi
 builds. `check-config` checks their syntax and warns about missing mappings;
 the real SID is resolved on Windows.
 
+The `course` value selects the matching class key in
+`[deployment.classroom]` or `[deployment.lockdown]` of config.toml.
+For a shared exam, keep each participant's actual class and ID; map both
+classes to the same registered exam source. Do not assign a make-up student
+to a different class merely to select the same repository. Review active rows
+and distinct PC mappings for the exam seating. `forgejo-exam.py` manages
+all active lockdown rows (excluding the teacher), independent of build selectors.
+
 ## One-time initialization (on kitty or tracy)
 
 If the two encrypted files do not exist yet, recover the original lists from

@@ -8,7 +8,8 @@ __pycache__/
 logs/
 .mct-vm/
 
-# Private/local course and exam repositories (independent Git repos)
+# Safety only: never accidentally add forgotten old independent checkouts.
+# The repository inventory no longer scans this directory.
 /repos/
 
 /scripts/config/rollout-bunny.csv

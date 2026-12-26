@@ -77,8 +77,9 @@ both decrypted rollout CSVs. Use a clean dedicated directory; unexpected old
 root/image entries are rejected, not removed automatically. The managed
 `doc/`, `scripts/`, `images/` and `private/` contents are replaced; `logs/` is kept. In classroom mode it also contains `private/manifest.csv`,
 `private/images/{amd64,arm64}/` and one `students/<forgejo>-<bunnyXX>/INFO.txt`
-folder per student with private devices. Private/local repositories under
-`repos/` are explicitly excluded.
+folder per student with private devices. The local working copies listed in
+`[repositories]` are not copied to the SSD; the staged configuration can be
+loaded even when these teacher-side paths do not exist.
 
 ## 3. Roll out from a Windows teacher PC
 
