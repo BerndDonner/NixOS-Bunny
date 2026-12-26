@@ -27,7 +27,7 @@
 [workflow]
 # Exactly one image family is active at a time.
 # Each mode has its own assignments and host prefix below.
-mode = "lockdown"
+mode = "classroom"
 
 # Guest/image architecture for both modes: "amd64" or "arm64".
 # Set "amd64" when preparing images for the Windows school PCs.
@@ -51,7 +51,7 @@ logs_dir = "logs"
 #   golden-26.09.finalizing.qcow2 - disposable finalization copy
 #   golden-26.09.finalized.qcow2  - immutable source for build-vms
 # and matching *.OVMF_VARS.fd files automatically.
-file = "golden-exam.qcow2"
+file = "golden-26.11.qcow2"
 
 # Page Chromium opens in the finalized golden image. Installed as managed policy
 # only on the .finalizing copy, never on the protected manual golden itself.
@@ -142,7 +142,7 @@ assignments = "rollout-sharky.sops.csv"
 # generated image set and copies only deployment files. The
 # root images/ directory remains the amd64 school rollout; private/ is a fully
 # self-contained copy of selected students' private-device artifacts across amd64 and arm64.
-staging_dir = "/run/media/bernd/Extreme SSD/rollout_I3A_SA1"
+staging_dir = "/run/media/bernd/Extreme SSD/rollout_Bunny_26.11"
 
 # Target directory on the Windows classroom PCs.
 windows_vm_directory = 'C:\MCT_VMS'
@@ -158,12 +158,12 @@ windows_domain = "GBS"
 # and stage-rollout. Staging uses amd64 school images and selected private profiles
 # regardless of build architecture. Matching is case-insensitive against CSV
 # fields and full-name words.
-vms_include = ["I3A"]
+vms_include = ["I3A", "E3A"]
 vms_exclude = []
 
 # Separate selectors for Windows rollout and exam cleanup. Must select a subset of the
 # staged school VM set; may be changed on the SSD after staging.
-rollout_include = ["I3A"]
+rollout_include = ["I3A", "E3A"]
 rollout_exclude = []
 
 # Show/validate planned work without modifying images, SSD staging or PCs.

@@ -131,6 +131,16 @@ class StageTests(unittest.TestCase):
                           rollout_staging_dir=root / "ssd", rollout_windows_domain="GBS",
                           run=replace(base.run, vms_include=("I3A",), vms_exclude=(),
                                       rollout_include=("00",), rollout_exclude=(), dry_run=False))
+            # Actual runs load their mode from the same TOML that is staged.
+            # Mirror that contract instead of depending on the semester default.
+            fixture_config = root / "config.toml"
+            fixture_config.write_text(config.CONFIG_PATH.read_text().replace(
+                'mode = "classroom"', 'mode = "lockdown"', 1))
+            sources = [(fixture_config if rel == Path("scripts/config/config.toml") else src, rel)
+                       for src, rel in stage._deployment_sources()]
+            source_patch = patch.object(stage, "_deployment_sources", return_value=sources)
+            source_patch.start()
+            self.addCleanup(source_patch.stop)
             cfg.vm_artifacts_dir.mkdir(parents=True)
             for vm in ("sharky00", "sharky01"):
                 image = artifacts.image_artifacts(vm).compressed(cfg.vm_artifacts_dir)
