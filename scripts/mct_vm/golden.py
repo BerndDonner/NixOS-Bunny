@@ -463,6 +463,17 @@ def build_golden(cfg: AppConfig) -> int:
         wait_for_ssh_service(qemu=prep_qemu)
         verify_ssh_login(cfg.preparation_host_key)
 
+        if cfg.arch == "arm64":
+            # SSH alone does not establish that the early Repart service worked.
+            print("Verifying ARM64 Repart first-boot initialization...")
+            check = ('test ! -e /nix-path-registration && '
+                     'test ! -e /boot/loader/entries/nixos-bootstrap.conf && '
+                     'test -L /nix/var/nix/profiles/system && '
+                     'test -e /run/current-system/init && '
+                     'test "$(readlink -f /nix/var/nix/profiles/system)" = "$(readlink -f /run/current-system)"')
+            subprocess.run([*ssh_base(cfg.preparation_host_key),
+                            "sudo -n sh -ec " + shlex.quote(check)], check=True)
+
         for repo in overlays:
             _copy_home_overlay(repo.path, key=cfg.preparation_host_key)
         if not overlays:

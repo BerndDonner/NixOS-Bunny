@@ -264,8 +264,31 @@ def _prompt_lockdown_password() -> str:
     return password
 
 
+def _lockdown_boot_validation_script() -> str:
+    # The NixOS 26.11 systemd-boot builder names entries by content hash;
+    # older builders use generation numbers. Validate the actual boot target.
+    return r'''verify_lockdown_boot_entries() (
+    shopt -s nullglob nocaseglob
+    local esp=$1 current_system=$2
+    local -a entries=("$esp"/loader/entries/*.conf)
+    local -a ukis=("$esp"/EFI/Linux/*.efi)
+    [[ "${#entries[@]}" -eq 1 ]] || fail "expected exactly one boot entry, found ${#entries[@]}"
+    [[ "${#ukis[@]}" -eq 0 ]] || fail "unexpected UKI on the ESP"
+    [[ "${entries[0]##*/}" != nixos-bootstrap.conf ]] || fail "initial Repart boot entry remains"
+    # Check that the only entry starts this very system, not an earlier Golden
+    # or classroom generation. Reject missing/ambiguous init= parameters.
+    awk -v expected="init=$current_system/init" '
+        $1 == "options" { for (i = 2; i <= NF; i++) if ($i ~ /^init=/) {
+            count++; if ($i == expected) matched++
+        } }
+        END { exit !(count == 1 && matched == 1) }
+    ' "${entries[0]}" || fail "boot entry does not select the current lockdown system"
+)
+'''
+
+
 def _lockdown_finalize_script(password: str) -> str:
-    script = r'''set -euo pipefail
+    script = _lockdown_boot_validation_script() + r'''set -euo pipefail
 
 target=$1
 expected_hostname=$2
@@ -281,8 +304,7 @@ nix-env --profile /nix/var/nix/profiles/system --delete-generations old
 
 generation_count=$(nix-env --profile /nix/var/nix/profiles/system --list-generations | sed '/^[[:space:]]*$/d' | wc -l)
 [[ "$generation_count" -eq 1 ]] || fail "expected exactly one NixOS system generation, found $generation_count"
-boot_entry_count=$(find /boot/loader/entries -maxdepth 1 -type f -name 'nixos-generation-*.conf' 2>/dev/null | wc -l)
-[[ "$boot_entry_count" -eq 1 ]] || fail "expected exactly one bootable NixOS generation entry, found $boot_entry_count"
+verify_lockdown_boot_entries /boot "$(readlink -f /run/current-system)"
 [[ "$(cat /etc/hostname)" == "$expected_hostname" ]] || fail "/etc/hostname is not $expected_hostname"
 systemctl is-enabled --quiet mct-exam-firewall || fail "mct-exam-firewall is not enabled"
 systemctl is-active --quiet mct-exam-firewall || fail "mct-exam-firewall is not active"

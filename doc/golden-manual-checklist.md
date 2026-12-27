@@ -3,6 +3,13 @@
 Nach `build-golden` in der sichtbar laufenden Golden VM arbeiten.
 `manual-golden` zeigt die Checkboxen und Überschriften in diesem Dokument an.
 
+## ARM64 Repart (experimentell, nur bei ARM64)
+
+- [ ] Bei einem neu gebauten ARM64-Image `sudo test ! -e /nix-path-registration` und `sudo test ! -e /boot/loader/entries/nixos-bootstrap.conf` prüfen (Exit-Code 0). Erster Boot muss das Manifest verarbeitet und den temporären Boot-Eintrag entfernt haben.
+- [ ] `findmnt /` und `findmnt /boot`, `lsblk -f` sowie `df -h /` prüfen: ext4 `nixos`, vfat `ESP`, konfigurierte logische Disk-Größe.
+- [ ] `sudo nix-store --query --requisites "$(readlink -f /run/current-system)" >/dev/null` muss erfolgreich sein. `readlink -f /nix/var/nix/profiles/system` muss auf das laufende System zeigen. `sudo nix-env -p /nix/var/nix/profiles/system --list-generations` und `sudo bootctl list` prüfen.
+- [ ] `systemctl status home-manager-student.service` prüfen; `systemctl --failed` darf keinen Fehler der Repart-Registrierung oder von Home Manager anzeigen. Nach neuem Boot mit derselben Konfigurationsrevision `nixos-rebuild switch` und Kaltstart testen (siehe `doc/TODO`).
+
 ## Chromium
 
 - [ ] Chromium starten und Startseite überprüfen.

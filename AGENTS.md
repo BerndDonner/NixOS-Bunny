@@ -30,6 +30,28 @@ Bei Fragen zur Systemkonfiguration von `kitty` kannst du die vollständige NixOS
   Firewall, Benutzerrechte und Rollout-Verfahren werden durch diesen Wechsel
   nicht verändert. Vor Prüfungseinsatz die jeweilige Golden-Checkliste testen.
 
+## ARM64-Image-Builder (experimentell)
+
+- AMD64 behält `qemu-efi` unverändert. ARM64 verwendet den nativen
+  x86_64-Repart-Builder derselben Bunny-nixpkgs-Revision, mit ARM64-Closure,
+  EFI-Binaries und Boot-Parametern des Gasts. Keine Disko-Build-VM, kein
+  cptofs, kein Cross-Compile des Desktop-Systems, keine Änderungen an
+  NixOS-Config. ARM64-Closure-Builds können weiterhin binfmt benötigen.
+- `modules/arm-image.nix` erzeugt GPT/ESP/ext4 mit den Labels ESP/nixos und
+  der vorhandenen Disk-Größe; RAW wird im selben Build zu QCOW2 konvertiert.
+  `modules/repart-first-boot.nix` ist ARM-only und hängt am Manifest:
+  Nix-Store registrieren, Systemprofil erzeugen, regulären systemd-boot
+  installieren, Bootstrap-Eintrag entfernen, erst dann Manifest löschen.
+  Den Workaround nach Fix von nixpkgs #508743 erneut prüfen; die initiale
+  Bootloader-Einrichtung bleibt bis zu einer gleichwertigen Upstream-Lösung nötig.
+- ARM-Repart ist noch nicht evaluiert, gebaut oder gebootet. Nicht als getestet
+  bezeichnen. Golden und Sharky separat auf einer neuen Image-Linie testen;
+  alte Images behalten. Insbesondere Home Manager, Nix-DB, Rebuild, Kaltstart,
+  Garbage Collection und genau einen korrekten Lockdown-Boot-Eintrag prüfen.
+- Sharkys Abschlussprüfung darf sich nicht auf `nixos-generation-*` verlassen:
+  NixOS 26.11 verwendet Hash-Namen. Nur einen Boot-Eintrag mit `init=` zum
+  aktuellen Lockdown-System zulassen, ohne Bootstrap-Eintrag oder UKI.
+
 ## Repository-Inventar und VM-Auswahl
 
 - `scripts/config/config.toml` ist die einzige Semester-Vorauswahl:
