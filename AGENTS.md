@@ -56,16 +56,20 @@ Bei Fragen zur Systemkonfiguration von `kitty` kannst du die vollständige NixOS
   First Boot/HM, Rebuild, Generation 2, ESP-Zugriffsrechte, Bereinigung,
   GC/Closure und Neustart erfolgreich; AMD64 (qemu-efi) nur evaluiert.
   Der Bootctl-Hinweis zur Versionszeichenkette war nicht fatal.
-- Neuer gemeinsamer Builder: Nix-Evaluation aller sechs Image-Ableitungen
-  am 27.12.2026 auf kitty erfolgreich. Build und QEMU-Lifecycle noch offen.
-  Der erste Lifecycle-Versuch brach vor dem Build bei der Flake-Materialisierung
-  ab; der Runner verwendet jetzt `nix flake archive` statt `metadata`.
-  Vor Merge bei workflow.arch = "amd64" `./scripts/mct-vm.py vm-smoke-test`
-  mit KVM. ARM64 bei relevanten
-  Änderungen ebenfalls testen. Der Lifecycle-Test nutzt ein temporäres
-  QCOW2-Overlay mit eigener EFI-Variablen-Datei und exakt gleichen Flake-
-  Quellen; vier automatische Boot-Zyklen inkl. Rebuild, GC und Cleanup.
-  Keine unnötigen Einzeltests unter ARM64-Emulation.
+- Gemeinsamer Builder: Am 27.12.2026 alle sechs Image-Ableitungen erfolgreich
+  evaluiert. Mit Code-Stand `e0b4737` liefen beide vollständigen
+  `./scripts/mct-vm.py vm-smoke-test`-Tests auf kitty erfolgreich
+  (AMD64 3:18 min inkl. Git-Pull, ARM64 unter QEMU-Emulation 10:19 min).
+  Beide QCOW2-Images haben 64 GiB logische Kapazität; vier Boot-Zyklen
+  einschließlich First Boot, Home Manager, normalem Neustart ohne erneute
+  Initialisierung, Rebuild Golden -> bunny00, Generationsbereinigung, GC,
+  Closure-Prüfung und Kaltstart mit Generation 2 erfolgreich. Keine
+  fehlgeschlagenen systemd-Units. `bootctl` akzeptiert die Versionszeichenkette
+  trotz Warnung. Keine erneuten Tests nur wegen Dokumentationsänderungen.
+  Bei relevanten Änderungen beide Architekturen evaluieren und den
+  automatischen Lifecycle-Test nutzen: temporäres QCOW2-Overlay, eigene
+  EFI-Variablen-Datei, via `nix flake archive` materialisierte identische
+  Flake-Quellen. Keine unnötigen Einzeltests unter ARM64-Emulation.
 - Offen bleiben der reguläre Golden-Provisionierungsworkflow sowie jeweils
   eine fertige Bunny- und Sharky-Pilot-VM, insbesondere die Lockdown-Prüfungen,
   und native ARM64-Hardware/USB-Tests. Neue Image-Linie verwenden und

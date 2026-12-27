@@ -7,7 +7,7 @@ See [README.md](../README.md) for the image lifecycle.
 - `scripts/config/rollout-sharky.sops.csv` must be reviewed via `edit-assignments` for the actual exam seating/selection.
 - Before `build-vms`, each selected class must have a valid `[deployment.<mode>]` entry and its registered local sources; `create-repos` may run before local exam sources exist.
 - Review joint exam mapping SA1_E3A-SA1N_I3A on 15 January 2027. Keep real classes/IDs, review room/PC assignments, use both class keys for the common exam. First create new 26.11 classroom VMs.
-- Evaluate all six image derivations using `nix run --no-update-lock-file .#smoke-test` (independent of `workflow.arch`); run the selected architecture lifecycle test and the regular Golden/VM pilot before deployment. The earlier ARM-only Repart image was verified under QEMU on 27 December 2026, but the unified builder requires renewed runtime validation.
+- After relevant builder or input changes, evaluate all six image derivations using `nix run --no-update-lock-file .#smoke-test` (independent of `workflow.arch`), run the affected architecture lifecycle test and complete the regular Golden/VM pilot before deployment. Both architecture lifecycle tests passed for the unified builder on 27 December 2026; no rerun is needed just for documentation changes.
 - Pilot-test one classroom and one lockdown VM end-to-end on AMD64; repeat on ARM64 if that architecture is used. Check identity, selected branch, VS Code workspace, Arduino compile/upload, and Git origin. For lockdown, verify final switch, old-generation removal, exactly one boot entry selecting the current lockdown system (including hash-named entries), firewall validation and cold boot.
 - Verify the local login student / mct, optional passwd change and KWallet unlock on both VM types. On Sharky, verify that sudo rejects both the initial and a changed student password, accepts only the separate teacher root password, and prompts again on the next invocation. Never disclose the root password to students.
 - Git/HTTPS is the normal exam submission path. Pilot-test empty private placeholders (`create-repos`, independent of `build-vms`), matching VM origin/upstream, denied student access before `grant`, ordinary `git push` after `grant`, and denied access after `revoke` with submitted history retained.
@@ -21,11 +21,14 @@ Historical baseline (27 December 2026, before common-builder refactoring):
 - [x] Initial ARM64 boot in QEMU: first-boot initialization and Home Manager succeed; bootloader has a regular generation entry.
 - [x] Regular reboot, rebuild to generation 2, ESP fmask/dmask=0077, old-generation removal, garbage collection, closure check and successful final boot with one regular entry.
 
-New common implementation (pending real Nix/QEMU validation):
+New common implementation (27 December 2026, code revision `e0b4737`):
 
-- [x] Run `nix run --no-update-lock-file .#smoke-test` once: all six architecture/host image derivations evaluated successfully on 27 December 2026. Runtime assembly and boot remain to be tested.
-- [ ] Set `workflow.arch = "amd64"` and run `./scripts/mct-vm.py vm-smoke-test` (KVM). It automates all four boots, Nix store/ESP/HM checks, the rebuild to a generic Bunny host on the same pins, generation cleanup, GC and shutdown. It uses no existing Golden, no assignments, no class repo provisioning, and no published HEAD requirement.
-- [ ] Repeat on ARM64 under QEMU for the refactored builder where feasible. Both explicit image packages can be built without changing the configured architecture; the lifecycle runner and hostname-based guest rebuild selectors follow the configured architecture.
+- [x] Run `nix run --no-update-lock-file .#smoke-test` once: all six architecture/host image derivations evaluated successfully.
+- [x] AMD64: `./scripts/mct-vm.py vm-smoke-test` passed (3 min 18 s including Git pull). 64 GiB QCOW2, all four boots, Nix store/ESP/HM checks, rebuild Golden -> bunny00 on unchanged pins, generation cleanup, GC, closure verification and shutdown; no failed systemd units.
+- [x] ARM64: same lifecycle test passed under QEMU emulation (10 min 19 s); same 64 GiB logical capacity and checks, no failed systemd units. The local tracked `workflow.arch` setting was changed to `arm64`. Both explicit image packages can be built without changing the configured architecture; the lifecycle runner and hostname-based guest rebuild selectors follow it.
+
+Remaining deployment acceptance (separate from the disposable lifecycle tests):
+
 - [ ] Use a separate Golden filename (do not reset existing images), a clean checkout matching the published bootstrap HEAD. Run `check-config`, `build-golden`, `manual-golden`, and `finalize-golden`. Check first-boot guard and SSH provisioning in the real workflow; do not repeat isolated lifecycle tests manually.
 - [ ] Build and cold-boot one classroom (Bunny) and one lockdown (Sharky) pilot using the same finalized Golden for each architecture used. Select only one appropriate assignment per mode with `run.vms_include` / `vms_exclude`. Run `check-config`, `build-vms` and `build-rollout-images`. On Sharky, verify final lockdown boot entry, firewall, sudo, submission and learning-path access per the acceptance checks above. No mass rollout as part of this test.
 - [ ] Validate native ARM64 (Apple Silicon/Fusion where applicable), VS Code, Arduino upload and serial monitor. Native hardware was not tested.

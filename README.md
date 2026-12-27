@@ -775,8 +775,8 @@ This separate command uses the configured preparation SSH key, Nix,
 qemu-img and the existing QEMU runner. It does not need student assignments,
 a published Git HEAD or manually prepared Golden. It obtains the exact Nix
 flake source snapshot using `nix flake archive` (including tracked local
-config changes), builds the
-selected Golden image with unchanged lock pins, and creates a disposable
+config changes), builds the selected Golden image with unchanged lock pins,
+and creates a disposable
 QCOW2 overlay with private UEFI variable state. The original image is
 read-only and rooted until the test finishes. All VM steps are automated:
 
@@ -811,12 +811,23 @@ one regular boot entry and no failed units. Both architecture smoke tests
 passed at that time (AMD64 still used qemu-efi).
 
 The subsequent common Repart builder passed evaluation of **all six image
-derivations** on 2026-12-27. Image building and the automated QEMU lifecycle
-remain unverified. The first lifecycle attempt stopped before building at
-source snapshot preparation; the runner now explicitly archives the locked
-flake instead of just querying metadata. Run the AMD64 lifecycle command
-first, then validate ARM64 under QEMU; prefer the automated test over
-manual single steps.
+derivations** on 2026-12-27. Both architecture-specific automated lifecycle
+tests then passed on kitty at code revision `e0b4737` (ARM64 with the local
+`workflow.arch` setting changed). Each built a 64 GiB logical-capacity QCOW2
+image and completed all four boots, Nix store registration, Home Manager,
+the regular reboot with the first-boot service inactive, the real rebuild
+from Golden to bunny00, old-generation cleanup, garbage collection, closure
+checks and the final cold boot of generation 2. No failed systemd units
+were reported on either architecture.
+
+| Architecture | Automated lifecycle | Elapsed time |
+| --- | --- | --- |
+| AMD64 | Passed | 3 min 18 s (including the Git pull) |
+| ARM64 under QEMU emulation | Passed | 10 min 19 s |
+
+The `bootctl` version string warning was non-fatal on both architectures.
+For future relevant changes prefer these automated tests over manual single
+steps. These results validate the disposable image lifecycle, not deployment.
 The real Golden provisioning, Bunny/Sharky pilot workflow, native ARM64 and
 Arduino/VS Code runtime tests remain open. See [acceptance checks](doc/TODO).
 Use separate Golden filenames for pilots; keep existing images and avoid
