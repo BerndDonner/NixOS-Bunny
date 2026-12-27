@@ -713,7 +713,7 @@ sudo systemctl restart mct-bootstrap-nixos-bunny.service
 - `scripts/flake.nix` — separate development shell for the management tools
 - `scripts/config/rollout-bunny.sops.csv`, `scripts/config/rollout-sharky.sops.csv` — encrypted assignment inputs
 
-## ARM64 Image Build (experimental)
+## ARM64 Image Build (Repart)
 
 The ARM64 builder uses NixOS' `image.repart` on the existing x86_64 build host,
 with the ARM64 system closure and EFI binaries as input. This avoids the
@@ -735,8 +735,31 @@ before provisioning the ARM Golden over SSH. No persistent bootstrap entry or
 UKI may survive the initialization.
 The workaround is local to Bunny, not a nixpkgs patch.
 
-Use a new ARM Golden filename for testing; keep existing images. Set
-`workflow.arch = "arm64"` and run from the project root:
+The service is skipped on subsequent boots. Removing the workaround is a
+future task: the upstream fix must provide both a correctly registered store
+and an equivalent regular generation-based boot setup before removing the
+local initialization. A fix for the missing manifest alone is not sufficient.
+
+### Validation status (2026-12-27)
+
+With the locked NixOS 26.11 inputs (nixpkgs `a70507a`, systemd 262.2):
+
+- AMD64 and ARM64 smoke tests passed for Golden, Bunny and Sharky.
+- The ARM64 QCOW2 built on kitty and booted under QEMU emulation. The
+  first-boot service and Home Manager completed successfully; subsequent
+  boots selected the regular NixOS generation, not the bootstrap entry.
+- `nixos-rebuild switch` created generation 2; it booted successfully with
+  the ESP mounted with `umask=0077`. Old-generation removal, garbage
+  collection, checking the current closure and the following reboot
+  succeeded. Home Manager was active, with no failed units and exactly one
+  regular boot entry. The systemd-boot version-string warning was non-fatal.
+- The full Golden provisioning and Bunny/Sharky pilot workflow, native
+  ARM64 hardware/USB and a new AMD64 runtime build were not tested in this
+  experiment. The ARM image tests do not validate native VS Code extensions
+  or exam lockdown.
+
+For a new pilot, use a separate ARM Golden filename and keep existing images.
+Set `workflow.arch = "arm64"` and run from the project root:
 
 ```sh
 nix run --no-update-lock-file .#smoke-test
@@ -744,17 +767,19 @@ nix build --no-update-lock-file .#packages.aarch64-linux.qcow2
 ```
 
 Then use the normal Golden workflow and the [acceptance checks](doc/TODO).
-Repeat the smoke test with `workflow.arch = "amd64"` to verify the existing
-builder. The smoke test evaluates only; it is not a real image or hardware test.
+Run one classroom and one lockdown pilot before deploying ARM64 images;
+reuse the same finalized Golden for both modes. Keep the configured test
+selection small, and do not reset existing production images. The smoke
+test evaluates only; it is not a real image or hardware test.
 
 ## Native VS Code and NixOS 26.11
 
 All Bunny and Sharky configurations, including the preparation configuration,
 use the same 26.11 nixpkgs and Home Manager pins. The existing `system.stateVersion`
 and `home.stateVersion` remain 26.05 deliberately, preserving compatibility
-defaults. The ARM64 image builder is now an experimental Repart path. It has
-not been evaluated, built or booted yet. AMD64 still uses the existing qemu-efi
-builder.
+defaults. ARM64 uses the Repart image path validated under QEMU emulation;
+AMD64 still uses the existing qemu-efi builder. See the image validation
+status above for remaining integration and hardware tests.
 
 The VM uses native `pkgs.vscode` on AMD64 and ARM64, not `vscode-fhs`.
 `modules/native-arduino-vscode.nix` wraps `code` and the KDE desktop
