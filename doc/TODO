@@ -7,18 +7,27 @@ See [README.md](../README.md) for the image lifecycle.
 - `scripts/config/rollout-sharky.sops.csv` must be reviewed via `edit-assignments` for the actual exam seating/selection.
 - Before `build-vms`, each selected class must have a valid `[deployment.<mode>]` entry and its registered local sources; `create-repos` may run before local exam sources exist.
 - Review joint exam mapping SA1_E3A-SA1N_I3A on 15 January 2027. Keep real classes/IDs, review room/PC assignments, use both class keys for the common exam. First create new 26.11 classroom VMs.
-- Evaluate the locked 26.11 flake on AMD64 and ARM64 using `nix run .#smoke-test` with the appropriate `workflow.arch`; the smoke test only evaluates derivations. Build and cold-boot a real AMD64 Golden and classroom VM before mass deployment. The experimental ARM64/Repart path and native extension hardware path remain untested.
+- Evaluate the locked 26.11 flake on AMD64 and ARM64 using `nix run .#smoke-test` with the appropriate `workflow.arch`; the smoke test only evaluates derivations. Build and cold-boot a real AMD64 Golden and classroom VM before mass deployment. The ARM64/Repart base image was built and boot-tested in QEMU on 27 December 2026; the full provisioning workflow and native extension/hardware tests remain open.
 - Pilot-test one classroom and one lockdown VM end-to-end on AMD64; repeat on ARM64 if that architecture is used. Check identity, selected branch, VS Code workspace, Arduino compile/upload, and Git origin. For lockdown, verify final switch, old-generation removal, exactly one boot entry selecting the current lockdown system (including hash-named entries), firewall validation and cold boot.
 - Verify the local login student / mct, optional passwd change and KWallet unlock on both VM types. On Sharky, verify that sudo rejects both the initial and a changed student password, accepts only the separate teacher root password, and prompts again on the next invocation. Never disclose the root password to students.
 - Git/HTTPS is the normal exam submission path. Pilot-test empty private placeholders (`create-repos`, independent of `build-vms`), matching VM origin/upstream, denied student access before `grant`, ordinary `git push` after `grant`, and denied access after `revoke` with submitted history retained.
 - In a cold-booted lockdown VM, test Forgejo HTTPS and `ai.donner-lab.org:11434` (if AI is running), and confirm unrelated HTTPS destinations are blocked. Test `git pull` of a content-only learning-path update followed by `nix run`, including after garbage collection. Test teacher-only administrative sudo, including stopping and restarting the firewall and its automatic activation after reboot.
 
-## ARM64 Repart acceptance (experimental)
+## ARM64 Repart acceptance
 
-- Evaluate the locked ARM image derivations, then build `.#packages.aarch64-linux.qcow2` (`workflow.arch = "arm64"`). The final builder must run on x86_64, not under ARM emulation; the guest closure remains aarch64-linux. Use a new Golden filename; do not reset existing images.
-- First cold boot: verify ESP/nixos labels, configured disk capacity, successful `mct-repart-first-boot.service`, absent `/nix-path-registration`, registered Nix closure, correct system profile, absent `nixos-bootstrap.conf`, active Home Manager and working SSH. See Golden checklist.
-- Repeat boot, perform `nixos-rebuild switch` with the matching configuration revision, verify Home Manager and Nix Store/GC, then cold-boot the new generation. Test one classroom and one Sharky VM, including bootloader cleanup and real ARM hardware before release.
-- Reconsider the manual registration manifest/service after upstream fixes [nixpkgs #508743](https://github.com/NixOS/nixpkgs/issues/508743); keep the initial systemd-boot setup until an equivalent native solution is verified.
+Completed on 27 December 2026 with the locked 26.11 flake on kitty:
+
+- [x] AMD64 and ARM64 image derivation smoke tests (Golden, Bunny and Sharky); ARM64 QCOW2 built using Repart on x86_64.
+- [x] Initial ARM64 boot in QEMU: first-boot initialization and Home Manager succeed; bootloader has a regular generation entry.
+- [x] Reboot selects the regular generation; `nixos-rebuild switch` creates generation 2; subsequent boot selects it and /boot has fmask/dmask=0077.
+- [x] Delete old system generations, update boot entries, run garbage collection and verify the current closure; successful reboot with Home Manager active, no failed units and a single regular NixOS boot entry.
+
+Remaining integration (do not repeat the isolated image tests unless the builder changes):
+
+- [ ] Use a separate Golden filename (do not reset existing images), a clean checkout matching the published bootstrap HEAD and `workflow.arch = "arm64"`. Run `check-config`, `build-golden`, `manual-golden`, and `finalize-golden`. Check first-boot guard, disk/ESP layout and SSH provisioning in the real workflow; group guest checks into as few boot cycles as possible.
+- [ ] Build and cold-boot one classroom (Bunny) and one lockdown (Sharky) pilot using the same finalized Golden. Select only one appropriate assignment per mode with `run.vms_include` / `vms_exclude`. Run `check-config` and `build-vms` for each mode and validate the corresponding rollout artifact with `build-rollout-images`. On Sharky, verify final lockdown boot entry, firewall, sudo, submission and learning-path access per the acceptance checks above. No mass rollout as part of this test.
+- [ ] Validate native ARM64 hardware (Apple Silicon/Fusion where applicable), VS Code, Arduino upload and serial monitor. Native hardware was not tested. AMD64 runtime integration also remains open for this migration.
+- [ ] Monitor [nixpkgs #508743](https://github.com/NixOS/nixpkgs/issues/508743) monthly and check the actual Bunny nixpkgs pin/relevant release branch. Remove the local manifest and first-boot service only when native Repart handles store registration and an equivalent ordinary generation-based boot setup can be verified; otherwise retain the still-needed bootloader initialization. Repeat first boot, rebuild, generation cleanup, GC and cold boot before removal.
 
 ## Remaining cleanup
 
