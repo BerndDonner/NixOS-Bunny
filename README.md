@@ -713,12 +713,73 @@ sudo systemctl restart mct-bootstrap-nixos-bunny.service
 - `scripts/flake.nix` — separate development shell for the management tools
 - `scripts/config/rollout-bunny.sops.csv`, `scripts/config/rollout-sharky.sops.csv` — encrypted assignment inputs
 
+## ARM64 Image Build (Repart)
+
+The ARM64 builder uses NixOS' `image.repart` on the existing x86_64 build host,
+with the ARM64 system closure and EFI binaries as input. This avoids the
+external Disko input, its installer VM and the cptofs path. The ARM64 closure
+itself may still require binfmt for target-side builds; this is not desktop
+cross-compilation. Repart creates a 512 MiB ESP (`ESP`) and an ext4 root
+(`nixos`) at `[images].disk_size_gib`, then converts RAW to a single QCOW2 in
+the same derivation. No changes to the host configuration or rollout formats
+are required.
+
+Due to [nixpkgs #508743](https://github.com/NixOS/nixpkgs/issues/508743), the
+root partition includes `/nix-path-registration`. On first boot,
+`mct-repart-first-boot.service` imports the store database, creates the NixOS
+system profile, installs the ordinary generation-based ARM64 systemd-boot
+loader and removes the temporary bootstrap entry. It deletes the manifest
+only after success; existing installed images without the manifest skip this
+service. `build-golden` checks the manifest, boot entry and system profile
+before provisioning the ARM Golden over SSH. No persistent bootstrap entry or
+UKI may survive the initialization.
+The workaround is local to Bunny, not a nixpkgs patch.
+
+The service is skipped on subsequent boots. Removing the workaround is a
+future task: the upstream fix must provide both a correctly registered store
+and an equivalent regular generation-based boot setup before removing the
+local initialization. A fix for the missing manifest alone is not sufficient.
+
+### Validation status (2026-12-27)
+
+With the locked NixOS 26.11 inputs (nixpkgs `a70507a`, systemd 262.2):
+
+- AMD64 and ARM64 smoke tests passed for Golden, Bunny and Sharky.
+- The ARM64 QCOW2 built on kitty and booted under QEMU emulation. The
+  first-boot service and Home Manager completed successfully; subsequent
+  boots selected the regular NixOS generation, not the bootstrap entry.
+- `nixos-rebuild switch` created generation 2; it booted successfully with
+  the ESP mounted with `umask=0077`. Old-generation removal, garbage
+  collection, checking the current closure and the following reboot
+  succeeded. Home Manager was active, with no failed units and exactly one
+  regular boot entry. The systemd-boot version-string warning was non-fatal.
+- The full Golden provisioning and Bunny/Sharky pilot workflow, native
+  ARM64 hardware/USB and a new AMD64 runtime build were not tested in this
+  experiment. The ARM image tests do not validate native VS Code extensions
+  or exam lockdown.
+
+For a new pilot, use a separate ARM Golden filename and keep existing images.
+Set `workflow.arch = "arm64"` and run from the project root:
+
+```sh
+nix run --no-update-lock-file .#smoke-test
+nix build --no-update-lock-file .#packages.aarch64-linux.qcow2
+```
+
+Then use the normal Golden workflow and the [acceptance checks](doc/TODO).
+Run one classroom and one lockdown pilot before deploying ARM64 images;
+reuse the same finalized Golden for both modes. Keep the configured test
+selection small, and do not reset existing production images. The smoke
+test evaluates only; it is not a real image or hardware test.
+
 ## Native VS Code and NixOS 26.11
 
 All Bunny and Sharky configurations, including the preparation configuration,
 use the same 26.11 nixpkgs and Home Manager pins. The existing `system.stateVersion`
 and `home.stateVersion` remain 26.05 deliberately, preserving compatibility
-defaults. The ARM image path retains Disko; it has not been validated on 26.11.
+defaults. ARM64 uses the Repart image path validated under QEMU emulation;
+AMD64 still uses the existing qemu-efi builder. See the image validation
+status above for remaining integration and hardware tests.
 
 The VM uses native `pkgs.vscode` on AMD64 and ARM64, not `vscode-fhs`.
 `modules/native-arduino-vscode.nix` wraps `code` and the KDE desktop

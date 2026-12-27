@@ -173,6 +173,43 @@ class ProvisioningTests(unittest.TestCase):
         self.provision("lockdown", "master", success=False)
 
 
+class LockdownBootEntryTests(unittest.TestCase):
+    def test_boot_entries_select_only_the_current_system(self):
+        current = "/nix/store/test-current-lockdown"
+        old = "/nix/store/test-golden"
+        hashed_entry = "nixos-" + "a" * 64 + ".conf"
+        valid = f"title NixOS\noptions init={current}/init quiet\n"
+        outdated = f"title NixOS\noptions init={old}/init quiet\n"
+        cases = (
+            ("legacy", {"nixos-generation-1.conf": valid}, False, True),
+            ("hashed", {hashed_entry: valid}, False, True),
+            ("boot counter", {hashed_entry.removesuffix(".conf") + "+3-1.conf": valid}, False, True),
+            ("missing", {}, False, False),
+            ("old generation", {hashed_entry: outdated}, False, False),
+            ("ambiguous init", {hashed_entry: valid.rstrip() + f" init={old}/init\n"}, False, False),
+            ("extra entry", {hashed_entry: valid, "nixos-generation-1.conf": outdated}, False, False),
+            ("bootstrap", {"nixos-bootstrap.conf": valid}, False, False),
+            ("UKI", {hashed_entry: valid}, True, False),
+        )
+        for name, entries, uki, expected in cases:
+            with self.subTest(case=name), tempfile.TemporaryDirectory() as directory:
+                esp = Path(directory)
+                (esp / "loader/entries").mkdir(parents=True)
+                for filename, contents in entries.items():
+                    (esp / "loader/entries" / filename).write_text(contents)
+                if uki:
+                    (esp / "EFI/Linux").mkdir(parents=True)
+                    (esp / "EFI/Linux/old.EFI").touch()
+                result = subprocess.run(
+                    ["bash", "-s", "--", str(esp), current],
+                    input=("set -euo pipefail\nfail() { echo \"$*\" >&2; exit 1; }\n"
+                           + vm_build._lockdown_boot_validation_script()
+                           + 'verify_lockdown_boot_entries "$1" "$2"\n'),
+                    text=True, capture_output=True,
+                )
+                self.assertEqual(result.returncode == 0, expected, result.stdout + result.stderr)
+
+
 class PasswordTests(unittest.TestCase):
     def test_confirmation(self):
         password = "test-'\"-$password"

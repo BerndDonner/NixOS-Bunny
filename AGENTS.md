@@ -30,6 +30,39 @@ Bei Fragen zur Systemkonfiguration von `kitty` kannst du die vollständige NixOS
   Firewall, Benutzerrechte und Rollout-Verfahren werden durch diesen Wechsel
   nicht verändert. Vor Prüfungseinsatz die jeweilige Golden-Checkliste testen.
 
+## ARM64-Image-Builder (Repart)
+
+- AMD64 behält `qemu-efi` unverändert. ARM64 verwendet den nativen
+  x86_64-Repart-Builder derselben Bunny-nixpkgs-Revision, mit ARM64-Closure,
+  EFI-Binaries und Boot-Parametern des Gasts. Keine Disko-Build-VM, kein
+  cptofs, kein Cross-Compile des Desktop-Systems, keine Änderungen an
+  NixOS-Config. ARM64-Closure-Builds können weiterhin binfmt benötigen.
+- `modules/arm-image.nix` erzeugt GPT/ESP/ext4 mit den Labels ESP/nixos und
+  der vorhandenen Disk-Größe; RAW wird im selben Build zu QCOW2 konvertiert.
+  `modules/repart-first-boot.nix` ist ARM-only und hängt am Manifest:
+  Nix-Store registrieren, Systemprofil erzeugen, regulären systemd-boot
+  installieren, Bootstrap-Eintrag entfernen, erst dann Manifest löschen.
+  Den Workaround nach Fix von nixpkgs #508743 erneut prüfen; die initiale
+  Bootloader-Einrichtung bleibt bis zu einer gleichwertigen Upstream-Lösung nötig.
+- Teststand 27.12.2026 (nixpkgs a70507a, systemd 262.2): Smoke-Test für
+  Golden/Bunny/Sharky auf beiden Architekturen bestanden. ARM64-QCOW2 gebaut
+  und auf kitty unter QEMU-Emulation getestet: erster Boot, erfolgreicher
+  First-Boot-Service und Home Manager, regulärer Neustart, Rebuild auf
+  Generation 2, ESP-Zugriffsrechte (umask=0077), Neustart in Generation 2,
+  alte Generation entfernen, Garbage Collection, Closure-Prüfung und
+  anschließender Boot mit genau einem regulären Eintrag erfolgreich.
+  Der Bootctl-Hinweis zur Versionszeichenkette ist nicht fatal.
+- Offen bleiben der reguläre Golden-Provisionierungsworkflow sowie jeweils
+  eine fertige Bunny- und Sharky-Pilot-VM, insbesondere die Lockdown-Prüfungen,
+  und native ARM64-Hardware/USB-Tests. AMD64 wurde in diesem Experiment nur
+  evaluiert, nicht neu gebaut/gebootet. Getrennte neue Image-Linie verwenden
+  und vorhandene Golden-Images behalten. VM-Prüfungen möglichst in wenigen
+  Sammelblöcken pro Boot-Zyklus bündeln; keine unnötigen Einzeltests unter
+  ARM64-Emulation wiederholen.
+- Sharkys Abschlussprüfung darf sich nicht auf `nixos-generation-*` verlassen:
+  NixOS 26.11 verwendet Hash-Namen. Nur einen Boot-Eintrag mit `init=` zum
+  aktuellen Lockdown-System zulassen, ohne Bootstrap-Eintrag oder UKI.
+
 ## Repository-Inventar und VM-Auswahl
 
 - `scripts/config/config.toml` ist die einzige Semester-Vorauswahl:
@@ -54,7 +87,7 @@ Bei Fragen zur Systemkonfiguration von `kitty` kannst du die vollständige NixOS
   `home.stateVersion` bleiben beabsichtigt bei 26.05. Die privaten Kurs-Flakes
   und die separate Verwaltungsshell nicht mit der VM-Flake verwechseln.
   Vor Freigabe auf beiden Architekturen die Image-Ableitungen evaluieren,
-  AMD64 real bauen und booten; ARM64 ohne Hardware ausdrücklich nicht als
-  getestet bezeichnen.
+  AMD64 real bauen und booten; bei ARM64 ausdrücklich zwischen
+  QEMU-Emulation und Tests auf nativer Hardware unterscheiden.
 - Nach Änderungen an Repo-Auswahl, Provisionierung oder VM-Konfiguration
   README, TODO, Golden-Checkliste und die betroffenen Tests mitpflegen.

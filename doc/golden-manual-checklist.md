@@ -3,6 +3,31 @@
 Nach `build-golden` in der sichtbar laufenden Golden VM arbeiten.
 `manual-golden` zeigt die Checkboxen und Überschriften in diesem Dokument an.
 
+## ARM64 Repart (nur bei ARM64)
+
+- [ ] Bei einem neu gebauten ARM64-Image die Repart-Checks in einem Sammelblock ausführen (siehe unten). Der First-Boot-Guard wird bereits in `build-golden` geprüft. Erwartet: kein Manifest/Bootstrap auf der ESP, Profil zeigt auf das laufende System, gültige Closure, ext4 `nixos` und vfat `ESP` mit fmask/dmask=0077, konfigurierte Disk-Größe, Home Manager aktiv, keine fehlgeschlagenen Units und regulärer Boot-Eintrag.
+- [ ] Für neue/geänderte Image-Builder Rebuild, Generationenbereinigung, Garbage Collection und anschließenden Neustart auf einer separaten Testkopie prüfen (27.12.2026 unter QEMU bereits bestanden, siehe `doc/TODO`; nicht bei jeder Golden-Erstellung wiederholen).
+
+ARM64-Sammelcheck (Konsole in der VM):
+
+```bash
+sudo bash -e -o pipefail <<'EOF'
+system=$(readlink -f /run/current-system)
+test ! -e /nix-path-registration
+test ! -e /boot/loader/entries/nixos-bootstrap.conf
+test "$(readlink -f /nix/var/nix/profiles/system)" = "$system"
+nix-store -qR "$system" | xargs -r nix-store --check-validity
+findmnt /
+findmnt /boot
+lsblk -f
+df -h /
+nix-env -p /nix/var/nix/profiles/system --list-generations
+systemctl is-active home-manager-student.service
+systemctl --failed
+bootctl list
+EOF
+```
+
 ## Chromium
 
 - [ ] Chromium starten und Startseite überprüfen.

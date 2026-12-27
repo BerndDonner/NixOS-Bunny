@@ -6,12 +6,9 @@
 
     home-manager.url = "github:nix-community/home-manager/release-26.11";
     home-manager.inputs.nixpkgs.follows = "nixpkgs";
-
-    disko.url = "github:nix-community/disko";
-    disko.inputs.nixpkgs.follows = "nixpkgs";
   };
 
-  outputs = { self, nixpkgs, home-manager, disko }:
+  outputs = { self, nixpkgs, home-manager }:
     let
       x86System = "x86_64-linux";
       armSystem = "aarch64-linux";
@@ -37,19 +34,13 @@
           system = targetSystem;
           specialArgs = {
             inherit lockdown forgejoHost nixosBunnyBootstrapRepo;
-          } // lib.optionalAttrs (targetSystem == armSystem) {
-            # Disko builds the ARM image from the current x86_64 build host and
-            # uses binfmt for target-side aarch64 install steps.
-            armImageBuilderPkgs = nixpkgs.legacyPackages.${x86System};
-            inherit imageDiskSizeGiB;
           };
           modules = [
             home-manager.nixosModules.home-manager
             ./modules/mct-vm.nix
           ]
           ++ lib.optionals (targetSystem == armSystem) [
-            disko.nixosModules.disko
-            ./modules/arm-image.nix
+            ./modules/repart-first-boot.nix
           ]
           ++ lib.optionals lockdown [
             ./profiles/lockdown.nix
@@ -76,7 +67,11 @@
         if targetArch == "amd64" then
           nixosConfs.${host}.config.system.build.images."qemu-efi"
         else
-          nixosConfs.${host}.config.system.build.diskoImages;
+          import ./modules/arm-image.nix {
+            inherit nixpkgs imageDiskSizeGiB;
+            buildPkgs = nixpkgs.legacyPackages.${x86System};
+            guest = nixosConfs.${host}.config;
+          };
 
       packageHosts = builtins.attrNames nixosConfs;
 
@@ -104,8 +99,16 @@
             set -euo pipefail
             for host in ${lib.escapeShellArgs smokeHosts}; do
               echo "Evaluating image for $host (${targetSystem})"
-              nix eval --no-update-lock-file --raw ".#packages.${targetSystem}.$host-qcow2.drvPath"
+              image=".#packages.${targetSystem}.$host-qcow2"
+              nix eval --no-update-lock-file --raw "$image.drvPath"
               printf '\n'
+              ${lib.optionalString (targetSystem == armSystem) ''
+                builder=$(nix eval --no-update-lock-file --raw "$image.system")
+                if [[ "$builder" != ${x86System} ]]; then
+                  echo "Expected native ${x86System} Repart image assembly, got $builder" >&2
+                  exit 1
+                fi
+              ''}
             done
             echo "Smoke test passed (image derivations only)."
           '';
