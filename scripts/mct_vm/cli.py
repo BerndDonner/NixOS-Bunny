@@ -10,6 +10,7 @@ from .golden import build_golden, finalize_golden
 from .images import build_rollout_images
 from .manual_golden import manual_golden
 from .vm_build import build_vms
+from .vm_smoke import vm_smoke_test
 from .reset import (
     reset_finalized_golden,
     reset_golden,
@@ -44,12 +45,13 @@ RESET_COMMANDS = (
     "reset-vms",
     "reset-rollout-images",
 )
-COMMANDS = set(PIPELINE) | set(RESET_COMMANDS) | {"edit-assignments", "cleanup-rollout"}
+COMMANDS = set(PIPELINE) | set(RESET_COMMANDS) | {"edit-assignments", "cleanup-rollout", "vm-smoke-test"}
 
 
 def _short_usage() -> None:
     print("Usage: ./scripts/mct-vm.py <command>")
     print("\nConfiguration:\n  edit-assignments\n  check-config")
+    print("\nImage tests:\n  vm-smoke-test")
     print("\nBuild and deployment pipeline:\n  " + "\n  ".join(PIPELINE[1:]))
     print("\nWindows exam cleanup:\n  cleanup-rollout")
     print("\nReset commands:\n  " + "\n  ".join(RESET_COMMANDS))
@@ -185,6 +187,7 @@ def main(argv: list[str] | None = None) -> int:
             "edit-assignments": edit_assignments,
             "check-config": _config_check,
             "build-golden": build_golden,
+            "vm-smoke-test": vm_smoke_test,
             "manual-golden": manual_golden,
             "finalize-golden": finalize_golden,
             "build-vms": build_vms,

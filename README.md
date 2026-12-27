@@ -332,7 +332,7 @@ identical.
 
 `build-golden`:
 
-1. runs `nix build .#qcow2 --no-link --print-out-paths`;
+1. runs `nix build .#packages.<guest-system>.qcow2 --no-update-lock-file --no-link --print-out-paths`;
 2. copies the single QCOW2 build result to
    `golden-*.building.qcow2` using reflink/sparse copying where supported;
 3. starts a headless preparation boot with provisioning SSH;
@@ -713,73 +713,118 @@ sudo systemctl restart mct-bootstrap-nixos-bunny.service
 - `scripts/flake.nix` — separate development shell for the management tools
 - `scripts/config/rollout-bunny.sops.csv`, `scripts/config/rollout-sharky.sops.csv` — encrypted assignment inputs
 
-## ARM64 Image Build (Repart)
+## Image Build (Repart, AMD64 and ARM64)
 
-The ARM64 builder uses NixOS' `image.repart` on the existing x86_64 build host,
-with the ARM64 system closure and EFI binaries as input. This avoids the
-external Disko input, its installer VM and the cptofs path. The ARM64 closure
-itself may still require binfmt for target-side builds; this is not desktop
-cross-compilation. Repart creates a 512 MiB ESP (`ESP`) and an ext4 root
-(`nixos`) at `[images].disk_size_gib`, then converts RAW to a single QCOW2 in
-the same derivation. No changes to the host configuration or rollout formats
-are required.
+Both architectures use the same `modules/repart-image.nix` builder, with
+NixOS' `image.repart` running natively on the existing x86_64 build host.
+The guest architecture determines the NixOS closure, kernel/initrd and UEFI
+fallback executable (BOOTX64.EFI or BOOTAA64.EFI). There is no Disko,
+qemu-efi/cptofs builder or installer VM. The ARM64 closure may still need
+binfmt for target-side builds; this is not desktop cross-compilation.
+
+Repart creates a 512 MiB ESP (`ESP`) and an ext4 root (`nixos`) at
+`[images].disk_size_gib`, then converts RAW to a single sparse QCOW2 in the
+same derivation. `build-golden` checks the resulting capacity and rejects
+a mismatch instead of resizing. The rollout formats and NixOS-Config remain
+unchanged.
 
 Due to [nixpkgs #508743](https://github.com/NixOS/nixpkgs/issues/508743), the
-root partition includes `/nix-path-registration`. On first boot,
-`mct-repart-first-boot.service` imports the store database, creates the NixOS
-system profile, installs the ordinary generation-based ARM64 systemd-boot
-loader and removes the temporary bootstrap entry. It deletes the manifest
-only after success; existing installed images without the manifest skip this
-service. `build-golden` checks the manifest, boot entry and system profile
-before provisioning the ARM Golden over SSH. No persistent bootstrap entry or
-UKI may survive the initialization.
-The workaround is local to Bunny, not a nixpkgs patch.
+root partition includes `/nix-path-registration`. On the first boot,
+`mct-repart-first-boot.service` imports the store database, creates the
+system profile and installs ordinary generation-based systemd-boot. It
+deletes the manifest only after exactly one regular entry selects the
+current system and no bootstrap entry or UKI remains. A retry reuses an
+already correct system profile. `build-golden` checks the same invariants
+on both architectures before the SSH provisioning overlay. Already
+installed images without the manifest skip the service, including old
+Disko/qemu-efi images.
 
-The service is skipped on subsequent boots. Removing the workaround is a
-future task: the upstream fix must provide both a correctly registered store
-and an equivalent regular generation-based boot setup before removing the
-local initialization. A fix for the missing manifest alone is not sufficient.
+The workaround is local to Bunny, not a nixpkgs patch. The upstream fix
+must cover store registration **and** an equivalent initial generation-based
+boot setup before the entire local initialization can be removed.
 
-### Validation status (2026-12-27)
+### Build and evaluate either architecture
 
-With the locked NixOS 26.11 inputs (nixpkgs `a70507a`, systemd 262.2):
-
-- AMD64 and ARM64 smoke tests passed for Golden, Bunny and Sharky.
-- The ARM64 QCOW2 built on kitty and booted under QEMU emulation. The
-  first-boot service and Home Manager completed successfully; subsequent
-  boots selected the regular NixOS generation, not the bootstrap entry.
-- `nixos-rebuild switch` created generation 2; it booted successfully with
-  the ESP mounted with `umask=0077`. Old-generation removal, garbage
-  collection, checking the current closure and the following reboot
-  succeeded. Home Manager was active, with no failed units and exactly one
-  regular boot entry. The systemd-boot version-string warning was non-fatal.
-- The full Golden provisioning and Bunny/Sharky pilot workflow, native
-  ARM64 hardware/USB and a new AMD64 runtime build were not tested in this
-  experiment. The ARM image tests do not validate native VS Code extensions
-  or exam lockdown.
-
-For a new pilot, use a separate ARM Golden filename and keep existing images.
-Set `workflow.arch = "arm64"` and run from the project root:
+Both image package sets are always exposed, even when `workflow.arch`
+selects just one active provisioning workflow:
 
 ```sh
 nix run --no-update-lock-file .#smoke-test
+nix build --no-update-lock-file .#packages.x86_64-linux.qcow2
 nix build --no-update-lock-file .#packages.aarch64-linux.qcow2
 ```
 
-Then use the normal Golden workflow and the [acceptance checks](doc/TODO).
-Run one classroom and one lockdown pilot before deploying ARM64 images;
-reuse the same finalized Golden for both modes. Keep the configured test
-selection small, and do not reset existing production images. The smoke
-test evaluates only; it is not a real image or hardware test.
+The smoke test evaluates Golden, Bunny and Sharky for both architectures in
+one Nix evaluation and checks that all image derivations assemble natively
+on x86_64. It does not build or boot any images. Use explicit package paths
+for images; the shorthand `.#qcow2` resolves for the calling system, not the
+workflow setting. Existing hostname-based `nixosConfigurations` selectors
+still follow `workflow.arch`: the configuration checked out in a guest must
+match its architecture when rebuilding.
+
+### Automated VM lifecycle smoke test
+
+Run this from the repository root on kitty/tracy, with `workflow.arch = "amd64"`
+for fast KVM testing (set `"arm64"` explicitly for QEMU/ARM):
+
+```sh
+./scripts/mct-vm.py vm-smoke-test
+```
+
+This separate command uses the configured preparation SSH key, Nix,
+qemu-img and the existing QEMU runner. It does not need student assignments,
+a published Git HEAD or manually prepared Golden. It obtains the exact Nix
+flake source snapshot (including tracked local config changes), builds the
+selected Golden image with unchanged lock pins, and creates a disposable
+QCOW2 overlay with private UEFI variable state. The original image is
+read-only and rooted until the test finishes. All VM steps are automated:
+
+1. First boot: store registration, valid profile/closure, regular boot entry,
+   EFI permissions, architecture, root/ESP filesystems, Home Manager and unit health.
+2. Cold boot: confirm the one-time service is inactive; transfer the same
+   pinned source snapshot over SSH and run a real `nixos-rebuild switch` to
+   the existing generic classroom host (e.g. bunny00), creating generation 2.
+3. Cold boot generation 2: delete old generations, regenerate boot entries,
+   run garbage collection and verify the current closure.
+4. Cold boot after GC: one boot entry selects the new system, with working
+   Home Manager and no failed units; power off.
+
+The rebuild may need network access for the locked inputs and substitutions;
+the normal first-boot GitHub bootstrap also runs. The test does not depend on
+that clone matching the experimental checkout. `run.dry_run` previews
+without creating files or starting a VM. The test uses the same localhost
+SSH port 2222 as provisioning, so no other preparation VM may be running.
+The temporary overlay, base out-link and UEFI state are removed on success
+or failure, even if `keep_failed_vm_running` is set for production builds.
+QEMU logs remain under `[paths].logs_dir`; guest diagnostics appear on failure.
+This is not a full classroom/exam deployment or a USB/GUI test.
+
+### Validation status
+
+On 2026-12-27, with the locked NixOS 26.11 inputs (nixpkgs `a70507a`,
+systemd 262.2), the preceding ARM-only Repart implementation was built
+on kitty and verified under QEMU: successful first boot and Home Manager,
+regular reboot, rebuild and generation 2 boot, ESP umask=0077, generation
+cleanup, garbage collection, closure verification and a final boot with
+one regular boot entry and no failed units. Both architecture smoke tests
+passed at that time (AMD64 still used qemu-efi).
+
+The subsequent common Repart builder and automated lifecycle runner are
+**not yet evaluated/built/boot-tested with Nix/QEMU**. Run the new dual-
+architecture smoke test and AMD64 lifecycle command first. Then validate an
+ARM64 image under QEMU; prefer the automated test over manual single steps.
+The real Golden provisioning, Bunny/Sharky pilot workflow, native ARM64 and
+Arduino/VS Code runtime tests remain open. See [acceptance checks](doc/TODO).
+Use separate Golden filenames for pilots; keep existing images and avoid
+production resets.
 
 ## Native VS Code and NixOS 26.11
 
 All Bunny and Sharky configurations, including the preparation configuration,
 use the same 26.11 nixpkgs and Home Manager pins. The existing `system.stateVersion`
 and `home.stateVersion` remain 26.05 deliberately, preserving compatibility
-defaults. ARM64 uses the Repart image path validated under QEMU emulation;
-AMD64 still uses the existing qemu-efi builder. See the image validation
-status above for remaining integration and hardware tests.
+defaults. Both architectures use the shared Repart image path; the new
+common implementation remains to be boot-tested, as described above.
 
 The VM uses native `pkgs.vscode` on AMD64 and ARM64, not `vscode-fhs`.
 `modules/native-arduino-vscode.nix` wraps `code` and the KDE desktop

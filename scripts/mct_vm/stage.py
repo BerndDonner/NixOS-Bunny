@@ -70,7 +70,7 @@ DEPLOYMENT_FILES = (
         "__init__.py", "artifacts.py", "assignments.py", "boot.py", "cleanup.py", "cli.py", "config.py",
         "csv_model.py", "golden.py", "images.py", "learning_path.py",
         "manual_golden.py", "private_devices.py", "reset.py", "rollout.py",
-        "runtime.py", "selection.py", "stage.py", "vm_build.py",
+        "runtime.py", "selection.py", "stage.py", "vm_build.py", "vm_smoke.py",
         "windows_acl.py", "windows_acl.ps1", "windows_security.cs", "windows_task.ps1",
     )),
 )

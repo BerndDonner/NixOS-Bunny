@@ -3,12 +3,12 @@
 Nach `build-golden` in der sichtbar laufenden Golden VM arbeiten.
 `manual-golden` zeigt die Checkboxen und Überschriften in diesem Dokument an.
 
-## ARM64 Repart (nur bei ARM64)
+## Repart (AMD64 und ARM64)
 
-- [ ] Bei einem neu gebauten ARM64-Image die Repart-Checks in einem Sammelblock ausführen (siehe unten). Der First-Boot-Guard wird bereits in `build-golden` geprüft. Erwartet: kein Manifest/Bootstrap auf der ESP, Profil zeigt auf das laufende System, gültige Closure, ext4 `nixos` und vfat `ESP` mit fmask/dmask=0077, konfigurierte Disk-Größe, Home Manager aktiv, keine fehlgeschlagenen Units und regulärer Boot-Eintrag.
-- [ ] Für neue/geänderte Image-Builder Rebuild, Generationenbereinigung, Garbage Collection und anschließenden Neustart auf einer separaten Testkopie prüfen (27.12.2026 unter QEMU bereits bestanden, siehe `doc/TODO`; nicht bei jeder Golden-Erstellung wiederholen).
+- [ ] Bei einem neu gebauten Image die Repart-Checks in einem Sammelblock ausführen (siehe unten). Der First-Boot-Guard wird bereits in `build-golden` geprüft. Erwartet: kein Manifest/Bootstrap auf der ESP, Profil zeigt auf das laufende System, gültige Closure, ext4 `nixos` und vfat `ESP` mit fmask/dmask=0077, konfigurierte Disk-Größe, Home Manager aktiv, keine fehlgeschlagenen Units und regulärer Boot-Eintrag.
+- [ ] Bei einer Änderung des Image-Builders den automatisierten Lifecycle-Test `./scripts/mct-vm.py vm-smoke-test` auf dem Build-Host ausführen. Kein manueller Rebuild/GC-Test auf der wertvollen Golden-VM; siehe `doc/TODO`.
 
-ARM64-Sammelcheck (Konsole in der VM):
+Repart-Sammelcheck (Konsole in der VM):
 
 ```bash
 sudo bash -e -o pipefail <<'EOF'

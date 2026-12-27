@@ -2,7 +2,9 @@
 # MCT VM configuration
 #
 # mct-vm.py deliberately has no command-line options. Persistent settings and
-# temporary run controls live here. The normal pipeline is:
+# temporary run controls live here. Optional independent image lifecycle test:
+#   ./scripts/mct-vm.py vm-smoke-test    # workflow.arch, disposable VM
+# The normal pipeline is:
 #
 #   ./scripts/mct-vm.py edit-assignments  # optional, active mode
 #   ./scripts/mct-vm.py check-config
@@ -29,7 +31,8 @@
 # Each mode has its own assignments and host prefix below.
 mode = "classroom"
 
-# Guest/image architecture for both modes: "amd64" or "arm64".
+# Guest/image architecture for both modes and vm-smoke-test: "amd64" or "arm64".
+# Both explicit Nix image package sets are always available.
 # Set "amd64" when preparing images for the Windows school PCs.
 # Classroom arm64 selects macos-arm64 entries from scripts/config/private-devices.csv.
 # Lockdown uses its assignments on either architecture.
