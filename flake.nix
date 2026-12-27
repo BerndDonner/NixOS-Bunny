@@ -12,6 +12,7 @@
     let
       x86System = "x86_64-linux";
       armSystem = "aarch64-linux";
+      systems = [ x86System armSystem ];
       lib = nixpkgs.lib;
 
       toolConfig = builtins.fromTOML (builtins.readFile ./scripts/config/config.toml);
@@ -30,87 +31,84 @@
         toolConfig.${mode}.host_prefix + (if n < 10 then "0" else "") + toString n
       ) 100;
 
-      mkHost = { host, lockdown ? false }: nixpkgs.lib.nixosSystem {
-          system = targetSystem;
-          specialArgs = {
-            inherit lockdown forgejoHost nixosBunnyBootstrapRepo;
-          };
-          modules = [
-            home-manager.nixosModules.home-manager
-            ./modules/mct-vm.nix
-          ]
-          ++ lib.optionals (targetSystem == armSystem) [
-            ./modules/repart-first-boot.nix
-          ]
-          ++ lib.optionals lockdown [
-            ./profiles/lockdown.nix
-          ]
-          ++ [
-            ({ ... }: { networking.hostName = host; })
-          ];
+      mkHost = system: { host, lockdown ? false }: nixpkgs.lib.nixosSystem {
+        inherit system;
+        specialArgs = {
+          inherit lockdown forgejoHost nixosBunnyBootstrapRepo;
         };
+        modules = [
+          home-manager.nixosModules.home-manager
+          ./modules/mct-vm.nix
+          ./modules/repart-first-boot.nix
+        ]
+        ++ lib.optionals lockdown [
+          ./profiles/lockdown.nix
+        ]
+        ++ [
+          ({ ... }: { networking.hostName = host; })
+        ];
+      };
 
-      classroomConfs = builtins.listToAttrs (map (host: {
-        name = host;
-        value = mkHost { inherit host; };
-      }) (hostNames "classroom"));
-
-      lockdownConfs = builtins.listToAttrs (lib.concatMap (host: [
-        { name = host; value = mkHost { inherit host; lockdown = true; }; }
-        { name = host + "-prepare"; value = mkHost { inherit host; }; }
-      ]) (hostNames "lockdown"));
-
-      nixosConfs = { golden = mkHost { host = "golden"; }; }
-        // classroomConfs // lockdownConfs;
-
-      imageFor = host:
-        if targetArch == "amd64" then
-          nixosConfs.${host}.config.system.build.images."qemu-efi"
-        else
-          import ./modules/arm-image.nix {
-            inherit nixpkgs imageDiskSizeGiB;
-            buildPkgs = nixpkgs.legacyPackages.${x86System};
-            guest = nixosConfs.${host}.config;
-          };
-
-      packageHosts = builtins.attrNames nixosConfs;
-
-      targetPackages =
+      configsFor = system:
         let
+          mk = mkHost system;
+          classroomConfs = builtins.listToAttrs (map (host: {
+            name = host;
+            value = mk { inherit host; };
+          }) (hostNames "classroom"));
+          lockdownConfs = builtins.listToAttrs (lib.concatMap (host: [
+            { name = host; value = mk { inherit host; lockdown = true; }; }
+            { name = host + "-prepare"; value = mk { inherit host; }; }
+          ]) (hostNames "lockdown"));
+        in
+        { golden = mk { host = "golden"; }; } // classroomConfs // lockdownConfs;
+
+      configsBySystem = lib.genAttrs systems configsFor;
+
+      # Both guests use the native image assembly toolchain on kitty/tracy.
+      # The selected guest system controls the closure and the EFI binary.
+      packagesFor = system:
+        let
+          confs = configsBySystem.${system};
+          imageFor = host: import ./modules/repart-image.nix {
+            inherit nixpkgs imageDiskSizeGiB;
+            guestSystem = system;
+            buildPkgs = nixpkgs.legacyPackages.${x86System};
+            guest = confs.${host}.config;
+          };
           perHost = builtins.listToAttrs (map (host: {
             name = "${host}-qcow2";
             value = imageFor host;
-          }) packageHosts);
+          }) (builtins.attrNames confs));
         in
-          perHost
-          // {
-            # Golden image shortcut. QCOW2 is the canonical build artifact;
-            # deployment formats such as VMDK are exported only after build-vms.
-            qcow2 = imageFor "golden";
-            default = imageFor "golden";
-          };
+        perHost // {
+          qcow2 = perHost.golden-qcow2;
+          default = perHost.golden-qcow2;
+        };
+
+      smokeHosts = [ "golden" (builtins.head (hostNames "classroom")) (builtins.head (hostNames "lockdown")) ];
+      # Evaluate both sets of three derivations in one Nix invocation, without
+      # building images, and verify that image assembly uses the native host.
+      smokeApply = ''
+        packages: builtins.concatMap (system:
+          map (host:
+            let image = builtins.getAttr (host + "-qcow2") (builtins.getAttr system packages);
+            in if image.system != "${x86System}" then
+              throw ("Expected native ${x86System} Repart image assembly, got " + image.system)
+            else { inherit host system; inherit (image) drvPath; }
+          ) (builtins.fromJSON ${builtins.toJSON (builtins.toJSON smokeHosts)})
+        ) (builtins.fromJSON ${builtins.toJSON (builtins.toJSON systems)})
+      '';
     in {
-      # Evaluate actual image derivations, not every generated host or VM image.
-      apps = lib.genAttrs [ x86System armSystem ] (system:
+      apps = lib.genAttrs systems (system:
         let
           pkgs = nixpkgs.legacyPackages.${system};
-          smokeHosts = [ "golden" (builtins.head (hostNames "classroom")) (builtins.head (hostNames "lockdown")) ];
           runner = pkgs.writeShellScript "bunny-smoke-test" ''
             set -euo pipefail
-            for host in ${lib.escapeShellArgs smokeHosts}; do
-              echo "Evaluating image for $host (${targetSystem})"
-              image=".#packages.${targetSystem}.$host-qcow2"
-              nix eval --no-update-lock-file --raw "$image.drvPath"
-              printf '\n'
-              ${lib.optionalString (targetSystem == armSystem) ''
-                builder=$(nix eval --no-update-lock-file --raw "$image.system")
-                if [[ "$builder" != ${x86System} ]]; then
-                  echo "Expected native ${x86System} Repart image assembly, got $builder" >&2
-                  exit 1
-                fi
-              ''}
-            done
-            echo "Smoke test passed (image derivations only)."
+            nix eval --no-update-lock-file --json .#packages \
+              --apply ${lib.escapeShellArg smokeApply} \
+              | ${pkgs.jq}/bin/jq -r '.[] | "Evaluated image for \(.host) (\(.system))\n\(.drvPath)"'
+            echo "Smoke test passed (all six image derivations, both architectures; no image builds)."
           '';
         in
         {
@@ -120,7 +118,9 @@
           };
         });
 
-      nixosConfigurations = nixosConfs;
-      packages.${targetSystem} = targetPackages;
+      # Existing guest rebuild selectors follow the configured workflow. The
+      # two image package sets are independent of that selection.
+      nixosConfigurations = configsBySystem.${targetSystem};
+      packages = lib.genAttrs systems packagesFor;
     };
 }

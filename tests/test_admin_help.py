@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 class AdminHelpTests(unittest.TestCase):
     def test_lockdown_profile_only(self):
         flake = (ROOT / "flake.nix").read_text()
-        self.assertIn("++ lib.optionals lockdown [\n            ./profiles/lockdown.nix", flake)
+        self.assertRegex(flake, r"\+\+ lib\.optionals lockdown \[\s+\./profiles/lockdown\.nix")
         self.assertEqual(flake.count("./profiles/lockdown.nix"), 1)
         self.assertNotIn("Firewall: systemctl", (ROOT / "modules/mct-vm.nix").read_text())
 

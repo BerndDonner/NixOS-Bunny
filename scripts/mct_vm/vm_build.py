@@ -11,6 +11,7 @@ from datetime import datetime
 from pathlib import Path
 
 from .artifacts import image_artifacts
+from .boot import single_boot_entry_script
 from .config import AppConfig, Repository
 from .csv_model import CsvRow, require_fields, validate_identities
 from .golden import require_clean_published_source
@@ -265,26 +266,8 @@ def _prompt_lockdown_password() -> str:
 
 
 def _lockdown_boot_validation_script() -> str:
-    # The NixOS 26.11 systemd-boot builder names entries by content hash;
-    # older builders use generation numbers. Validate the actual boot target.
-    return r'''verify_lockdown_boot_entries() (
-    shopt -s nullglob nocaseglob
-    local esp=$1 current_system=$2
-    local -a entries=("$esp"/loader/entries/*.conf)
-    local -a ukis=("$esp"/EFI/Linux/*.efi)
-    [[ "${#entries[@]}" -eq 1 ]] || fail "expected exactly one boot entry, found ${#entries[@]}"
-    [[ "${#ukis[@]}" -eq 0 ]] || fail "unexpected UKI on the ESP"
-    [[ "${entries[0]##*/}" != nixos-bootstrap.conf ]] || fail "initial Repart boot entry remains"
-    # Check that the only entry starts this very system, not an earlier Golden
-    # or classroom generation. Reject missing/ambiguous init= parameters.
-    awk -v expected="init=$current_system/init" '
-        $1 == "options" { for (i = 2; i <= NF; i++) if ($i ~ /^init=/) {
-            count++; if ($i == expected) matched++
-        } }
-        END { exit !(count == 1 && matched == 1) }
-    ' "${entries[0]}" || fail "boot entry does not select the current lockdown system"
-)
-'''
+    # Keep one shared definition for initial boot and lockdown finalization.
+    return single_boot_entry_script() + 'verify_lockdown_boot_entries() { verify_single_boot_entry "$@"; }\n'
 
 
 def _lockdown_finalize_script(password: str) -> str:

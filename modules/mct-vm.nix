@@ -103,14 +103,6 @@ in
   };
   time.timeZone = "Europe/Berlin";
 
-  # Keep the amd64 qemu-efi builder at its compact automatic size. Building the
-  # final 64 GiB filesystem through cptofs can stall in the image builder.
-  # build-golden enlarges the finished sparse QCOW2 to [images].disk_size_gib
-  # before the first boot, where NixOS grows the root partition/filesystem.
-  image.modules.qemu-efi = {
-    virtualisation.diskSize = "auto";
-  };
-
   # VM guest integration
   virtualisation.vmware.guest.enable = true;
   virtualisation.hypervGuest.enable = true;

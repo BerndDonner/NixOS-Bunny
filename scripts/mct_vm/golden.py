@@ -9,6 +9,7 @@ import tarfile
 from datetime import datetime
 from pathlib import Path, PurePosixPath
 
+from .boot import repart_ready_script
 from .config import AppConfig, REPO_ROOT
 from .runtime import (
     copy_qcow2,
@@ -35,7 +36,7 @@ def _home_overlay_tar_filter(member: tarfile.TarInfo) -> tarfile.TarInfo | None:
     return member
 
 
-def _ensure_qcow2_capacity(image: Path, *, size_gib: int) -> None:
+def verify_qcow2_capacity(image: Path, *, size_gib: int) -> None:
     qemu_img = shutil.which("qemu-img")
     if qemu_img is None:
         raise FileNotFoundError("Missing required command in PATH: qemu-img")
@@ -53,23 +54,12 @@ def _ensure_qcow2_capacity(image: Path, *, size_gib: int) -> None:
         raise RuntimeError(f"Could not determine QCOW2 virtual size for {image}") from exc
 
     target_size = size_gib * 1024**3
-    if virtual_size > target_size:
+    if virtual_size != target_size:
         raise RuntimeError(
-            f"Built QCOW2 is already larger than configured disk capacity: "
-            f"{virtual_size} bytes > {target_size} bytes ({size_gib} GiB)"
+            f"Built Repart QCOW2 has the wrong logical capacity: "
+            f"{virtual_size} bytes != {target_size} bytes ({size_gib} GiB)"
         )
-    if virtual_size == target_size:
-        print(f"Logical QCOW2 capacity already {size_gib} GiB")
-        return
-
-    print(
-        f"Growing logical QCOW2 capacity: "
-        f"{virtual_size / 1024**3:.1f} GiB -> {size_gib} GiB"
-    )
-    subprocess.run(
-        [qemu_img, "resize", str(image), f"{size_gib}G"],
-        check=True,
-    )
+    print(f"Logical QCOW2 capacity verified: {size_gib} GiB")
 
 
 def _pair_state(image: Path, vars_file: Path) -> str:
@@ -357,11 +347,14 @@ def _find_built_qcow2(out_paths: list[Path]) -> Path:
     return unique[0]
 
 
-def _nix_build_generic_qcow2(cfg: AppConfig) -> Path:
+def _nix_build_generic_qcow2(
+    cfg: AppConfig, *, flake_ref: str = ".", out_link: Path | None = None
+) -> Path:
     if shutil.which("nix") is None:
         raise FileNotFoundError("Missing required command in PATH: nix")
-    target = f".#packages.{cfg.nix_system}.qcow2"
-    cmd = ["nix", "build", target, "--no-link", "--print-out-paths"]
+    target = f"{flake_ref}#packages.{cfg.nix_system}.qcow2"
+    cmd = ["nix", "build", target, "--no-update-lock-file", "--print-out-paths"]
+    cmd.extend(["--no-link"] if out_link is None else ["--out-link", str(out_link)])
     print("$ " + shlex.join(cmd))
     proc = subprocess.run(
         cmd,
@@ -442,7 +435,7 @@ def build_golden(cfg: AppConfig) -> int:
     built = _nix_build_generic_qcow2(cfg)
     print(f"Copying Nix QCOW2 {built} -> {cfg.golden_building_image}")
     copy_qcow2(built, cfg.golden_building_image)
-    _ensure_qcow2_capacity(
+    verify_qcow2_capacity(
         cfg.golden_building_image,
         size_gib=cfg.image_disk_size_gib,
     )
@@ -463,16 +456,12 @@ def build_golden(cfg: AppConfig) -> int:
         wait_for_ssh_service(qemu=prep_qemu)
         verify_ssh_login(cfg.preparation_host_key)
 
-        if cfg.arch == "arm64":
-            # SSH alone does not establish that the early Repart service worked.
-            print("Verifying ARM64 Repart first-boot initialization...")
-            check = ('test ! -e /nix-path-registration && '
-                     'test ! -e /boot/loader/entries/nixos-bootstrap.conf && '
-                     'test -L /nix/var/nix/profiles/system && '
-                     'test -e /run/current-system/init && '
-                     'test "$(readlink -f /nix/var/nix/profiles/system)" = "$(readlink -f /run/current-system)"')
-            subprocess.run([*ssh_base(cfg.preparation_host_key),
-                            "sudo -n sh -ec " + shlex.quote(check)], check=True)
+        # SSH alone does not establish that the early Repart service worked.
+        print("Verifying Repart first-boot initialization...")
+        subprocess.run(
+            [*ssh_base(cfg.preparation_host_key), "sudo -n bash -s"],
+            input=repart_ready_script(), text=True, check=True,
+        )
 
         for repo in overlays:
             _copy_home_overlay(repo.path, key=cfg.preparation_host_key)
