@@ -28,13 +28,20 @@ from .runtime import (
 def _snapshot(cfg: AppConfig) -> Path:
     # Nix's Git flake snapshot includes tracked dirty config.toml changes, not
     # ignored assignment CSVs or arbitrary files from the teacher's checkout.
+    # Metadata alone can report a path without materializing the source tree.
+    # Archive explicitly copies the locked flake and its inputs into the store.
     output = subprocess.check_output(
-        ["nix", "flake", "metadata", "--no-update-lock-file", "--json", "."],
+        ["nix", "flake", "archive", "--no-update-lock-file", "--json", "."],
         cwd=REPO_ROOT, text=True,
     )
-    source = Path(json.loads(output)["path"])
-    if not (source / "flake.nix").is_file() or not (source / "flake.lock").is_file():
-        raise RuntimeError(f"Invalid Nix flake source snapshot: {source}")
+    path = json.loads(output).get("path")
+    if not isinstance(path, str) or not path:
+        raise RuntimeError("Nix flake archive did not return a source path.")
+    source = Path(path)
+    required = ("flake.nix", "flake.lock", "scripts/config/config.toml")
+    missing = [name for name in required if not (source / name).is_file()]
+    if missing:
+        raise RuntimeError(f"Incomplete Nix flake archive at {source}: missing {', '.join(missing)}")
     config = tomllib.loads((source / "scripts/config/config.toml").read_text(encoding="utf-8"))
     if (config["workflow"]["arch"] != cfg.arch
             or config["images"]["disk_size_gib"] != cfg.image_disk_size_gib

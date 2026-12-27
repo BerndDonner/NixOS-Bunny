@@ -774,7 +774,8 @@ for fast KVM testing (set `"arm64"` explicitly for QEMU/ARM):
 This separate command uses the configured preparation SSH key, Nix,
 qemu-img and the existing QEMU runner. It does not need student assignments,
 a published Git HEAD or manually prepared Golden. It obtains the exact Nix
-flake source snapshot (including tracked local config changes), builds the
+flake source snapshot using `nix flake archive` (including tracked local
+config changes), builds the
 selected Golden image with unchanged lock pins, and creates a disposable
 QCOW2 overlay with private UEFI variable state. The original image is
 read-only and rooted until the test finishes. All VM steps are automated:
@@ -809,10 +810,13 @@ cleanup, garbage collection, closure verification and a final boot with
 one regular boot entry and no failed units. Both architecture smoke tests
 passed at that time (AMD64 still used qemu-efi).
 
-The subsequent common Repart builder and automated lifecycle runner are
-**not yet evaluated/built/boot-tested with Nix/QEMU**. Run the new dual-
-architecture smoke test and AMD64 lifecycle command first. Then validate an
-ARM64 image under QEMU; prefer the automated test over manual single steps.
+The subsequent common Repart builder passed evaluation of **all six image
+derivations** on 2026-12-27. Image building and the automated QEMU lifecycle
+remain unverified. The first lifecycle attempt stopped before building at
+source snapshot preparation; the runner now explicitly archives the locked
+flake instead of just querying metadata. Run the AMD64 lifecycle command
+first, then validate ARM64 under QEMU; prefer the automated test over
+manual single steps.
 The real Golden provisioning, Bunny/Sharky pilot workflow, native ARM64 and
 Arduino/VS Code runtime tests remain open. See [acceptance checks](doc/TODO).
 Use separate Golden filenames for pilots; keep existing images and avoid

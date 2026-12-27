@@ -56,10 +56,12 @@ Bei Fragen zur Systemkonfiguration von `kitty` kannst du die vollständige NixOS
   First Boot/HM, Rebuild, Generation 2, ESP-Zugriffsrechte, Bereinigung,
   GC/Closure und Neustart erfolgreich; AMD64 (qemu-efi) nur evaluiert.
   Der Bootctl-Hinweis zur Versionszeichenkette war nicht fatal.
-- Neuer gemeinsamer Builder: Nix-Evaluation, Build und QEMU-Lifecycle noch
-  nicht praktisch bestätigt. Vor Merge zuerst `nix run --no-update-lock-file
-  .#smoke-test` (alle sechs Ableitungen in einem Lauf) und bei workflow.arch
-  = "amd64" `./scripts/mct-vm.py vm-smoke-test` mit KVM. ARM64 bei relevanten
+- Neuer gemeinsamer Builder: Nix-Evaluation aller sechs Image-Ableitungen
+  am 27.12.2026 auf kitty erfolgreich. Build und QEMU-Lifecycle noch offen.
+  Der erste Lifecycle-Versuch brach vor dem Build bei der Flake-Materialisierung
+  ab; der Runner verwendet jetzt `nix flake archive` statt `metadata`.
+  Vor Merge bei workflow.arch = "amd64" `./scripts/mct-vm.py vm-smoke-test`
+  mit KVM. ARM64 bei relevanten
   Änderungen ebenfalls testen. Der Lifecycle-Test nutzt ein temporäres
   QCOW2-Overlay mit eigener EFI-Variablen-Datei und exakt gleichen Flake-
   Quellen; vier automatische Boot-Zyklen inkl. Rebuild, GC und Cleanup.

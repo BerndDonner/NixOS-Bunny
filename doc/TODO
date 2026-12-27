@@ -23,7 +23,7 @@ Historical baseline (27 December 2026, before common-builder refactoring):
 
 New common implementation (pending real Nix/QEMU validation):
 
-- [ ] Run `nix run --no-update-lock-file .#smoke-test` once; verify all six architecture/host derivations and native x86_64 assembly.
+- [x] Run `nix run --no-update-lock-file .#smoke-test` once: all six architecture/host image derivations evaluated successfully on 27 December 2026. Runtime assembly and boot remain to be tested.
 - [ ] Set `workflow.arch = "amd64"` and run `./scripts/mct-vm.py vm-smoke-test` (KVM). It automates all four boots, Nix store/ESP/HM checks, the rebuild to a generic Bunny host on the same pins, generation cleanup, GC and shutdown. It uses no existing Golden, no assignments, no class repo provisioning, and no published HEAD requirement.
 - [ ] Repeat on ARM64 under QEMU for the refactored builder where feasible. Both explicit image packages can be built without changing the configured architecture; the lifecycle runner and hostname-based guest rebuild selectors follow the configured architecture.
 - [ ] Use a separate Golden filename (do not reset existing images), a clean checkout matching the published bootstrap HEAD. Run `check-config`, `build-golden`, `manual-golden`, and `finalize-golden`. Check first-boot guard and SSH provisioning in the real workflow; do not repeat isolated lifecycle tests manually.

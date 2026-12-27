@@ -3,6 +3,8 @@ from contextlib import ExitStack, redirect_stdout
 from dataclasses import replace
 from io import StringIO
 from pathlib import Path
+import json
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -12,6 +14,46 @@ from unittest.mock import Mock, patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 from mct_vm import config, vm_smoke
+
+
+class VMSnapshotTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.source = Path(temporary.name) / "materialized-source"
+        self.cfg = config.load_config()
+        for name in ("flake.nix", "flake.lock", "scripts/config/config.toml"):
+            destination = self.source / name
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(ROOT / name, destination)
+
+    def test_explicit_archive_materializes_locked_git_source(self):
+        with patch.object(vm_smoke.subprocess, "check_output",
+                          return_value=json.dumps({"path": str(self.source), "inputs": {}})) as archive:
+            self.assertEqual(vm_smoke._snapshot(self.cfg), self.source)
+        archive.assert_called_once_with(
+            ["nix", "flake", "archive", "--no-update-lock-file", "--json", "."],
+            cwd=ROOT, text=True,
+        )
+
+    def test_archive_missing_source_path(self):
+        with patch.object(vm_smoke.subprocess, "check_output", return_value='{"inputs": {}}'):
+            with self.assertRaisesRegex(RuntimeError, "did not return a source path"):
+                vm_smoke._snapshot(self.cfg)
+
+    def test_archive_rejects_incomplete_source(self):
+        (self.source / "flake.lock").unlink()
+        with patch.object(vm_smoke.subprocess, "check_output",
+                          return_value=json.dumps({"path": str(self.source)})):
+            with self.assertRaisesRegex(RuntimeError, "missing flake.lock"):
+                vm_smoke._snapshot(self.cfg)
+
+    def test_archive_rejects_changed_workflow(self):
+        other_arch = "arm64" if self.cfg.arch == "amd64" else "amd64"
+        with patch.object(vm_smoke.subprocess, "check_output",
+                          return_value=json.dumps({"path": str(self.source)})):
+            with self.assertRaisesRegex(RuntimeError, "configuration changed"):
+                vm_smoke._snapshot(replace(self.cfg, arch=other_arch))
 
 
 class VMSmokeTests(unittest.TestCase):
