@@ -3,12 +3,30 @@
 Nach `build-golden` in der sichtbar laufenden Golden VM arbeiten.
 `manual-golden` zeigt die Checkboxen und Überschriften in diesem Dokument an.
 
-## ARM64 Repart (experimentell, nur bei ARM64)
+## ARM64 Repart (nur bei ARM64)
 
-- [ ] Bei einem neu gebauten ARM64-Image `sudo test ! -e /nix-path-registration` und `sudo test ! -e /boot/loader/entries/nixos-bootstrap.conf` prüfen (Exit-Code 0). Erster Boot muss das Manifest verarbeitet und den temporären Boot-Eintrag entfernt haben.
-- [ ] `findmnt /` und `findmnt /boot`, `lsblk -f` sowie `df -h /` prüfen: ext4 `nixos`, vfat `ESP`, konfigurierte logische Disk-Größe.
-- [ ] `sudo nix-store --query --requisites "$(readlink -f /run/current-system)" >/dev/null` muss erfolgreich sein. `readlink -f /nix/var/nix/profiles/system` muss auf das laufende System zeigen. `sudo nix-env -p /nix/var/nix/profiles/system --list-generations` und `sudo bootctl list` prüfen.
-- [ ] `systemctl status home-manager-student.service` prüfen; `systemctl --failed` darf keinen Fehler der Repart-Registrierung oder von Home Manager anzeigen. Nach neuem Boot mit derselben Konfigurationsrevision `nixos-rebuild switch` und Kaltstart testen (siehe `doc/TODO`).
+- [ ] Bei einem neu gebauten ARM64-Image die Repart-Checks in einem Sammelblock ausführen (siehe unten). Der First-Boot-Guard wird bereits in `build-golden` geprüft. Erwartet: kein Manifest/Bootstrap auf der ESP, Profil zeigt auf das laufende System, gültige Closure, ext4 `nixos` und vfat `ESP` mit fmask/dmask=0077, konfigurierte Disk-Größe, Home Manager aktiv, keine fehlgeschlagenen Units und regulärer Boot-Eintrag.
+- [ ] Für neue/geänderte Image-Builder Rebuild, Generationenbereinigung, Garbage Collection und anschließenden Neustart auf einer separaten Testkopie prüfen (27.12.2026 unter QEMU bereits bestanden, siehe `doc/TODO`; nicht bei jeder Golden-Erstellung wiederholen).
+
+ARM64-Sammelcheck (Konsole in der VM):
+
+```bash
+sudo bash -e -o pipefail <<'EOF'
+system=$(readlink -f /run/current-system)
+test ! -e /nix-path-registration
+test ! -e /boot/loader/entries/nixos-bootstrap.conf
+test "$(readlink -f /nix/var/nix/profiles/system)" = "$system"
+nix-store -qR "$system" | xargs -r nix-store --check-validity
+findmnt /
+findmnt /boot
+lsblk -f
+df -h /
+nix-env -p /nix/var/nix/profiles/system --list-generations
+systemctl is-active home-manager-student.service
+systemctl --failed
+bootctl list
+EOF
+```
 
 ## Chromium
 
