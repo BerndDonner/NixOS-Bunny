@@ -1,9 +1,16 @@
-{ config, pkgs, lib, nixosBunnyBootstrapRepo, ... }:
+{
+  config,
+  pkgs,
+  lib,
+  nixosBunnyBootstrapRepo,
+  ...
+}:
 
 let
   username = "student";
   isX86 = pkgs.stdenv.hostPlatform.isx86;
-in {
+in
+{
   imports = [ ./native-arduino-vscode.nix ];
 
   nixpkgs.config.allowUnfree = true;
@@ -23,7 +30,10 @@ in {
     wants = [ "network-online.target" ];
     after = [ "network-online.target" ];
 
-    path = with pkgs; [ gitFull coreutils ];
+    path = with pkgs; [
+      gitFull
+      coreutils
+    ];
 
     serviceConfig = {
       Type = "oneshot";
@@ -78,7 +88,10 @@ in {
   };
 
   nix = {
-    settings.experimental-features = [ "nix-command" "flakes" ];
+    settings.experimental-features = [
+      "nix-command"
+      "flakes"
+    ];
     nixPath = lib.mkForce [ ];
   };
 
@@ -119,7 +132,6 @@ in {
     };
   };
 
-
   # --- Boot + filesystems (required for nixos-rebuild switch on a running VM)
 
   boot.loader.systemd-boot.enable = true;
@@ -136,6 +148,7 @@ in {
   fileSystems."/boot" = {
     device = "/dev/disk/by-label/ESP";
     fsType = "vfat";
+    options = [ "umask=0077" ];
   };
 
   # --- Initrd: storage/network drivers for portable VM images (QEMU + VMware + Hyper-V)
@@ -143,44 +156,53 @@ in {
   boot.initrd.availableKernelModules = lib.mkBefore (
     [
       # QEMU virtio
-      "virtio" "virtio_pci" "virtio_ring"
-      "virtio_blk" "virtio_scsi"
+      "virtio"
+      "virtio_pci"
+      "virtio_ring"
+      "virtio_blk"
+      "virtio_scsi"
       # SATA/AHCI fallback
       "ahci"
       # Generic SCSI / disk
-      "sd_mod" "sr_mod" "scsi_mod"
+      "sd_mod"
+      "sr_mod"
+      "scsi_mod"
       # NVMe (used by VMware Fusion on Apple Silicon as well)
       "nvme"
     ]
     ++ lib.optionals isX86 [
       # Legacy x86 ATA + VMware paravirtual SCSI
-      "ata_piix" "vmw_pvscsi"
+      "ata_piix"
+      "vmw_pvscsi"
     ]
   );
 
   # Load the important ones early (keeps /dev/disk/by-label/* working reliably)
   boot.initrd.kernelModules = lib.mkBefore (
     [
-      "virtio_pci" "virtio_blk" "virtio_scsi"
+      "virtio_pci"
+      "virtio_blk"
+      "virtio_scsi"
       "ahci"
     ]
     ++ lib.optionals isX86 [
-      "ata_piix" "vmw_pvscsi"
+      "ata_piix"
+      "vmw_pvscsi"
     ]
   );
-
 
   # --- Desktop: KDE Plasma (Wayland default; X11 selectable)
   services.xserver.enable = true;
   # @chatGPT remind Bernd to test if this is really necessary
-  services.xserver.videoDrivers =
-    lib.optionals isX86 [ "vmware" ] ++ [ "modesetting" "fbdev" ];
+  services.xserver.videoDrivers = lib.optionals isX86 [ "vmware" ] ++ [
+    "modesetting"
+    "fbdev"
+  ];
 
   services.xserver.xkb = {
     layout = "de";
     variant = "nodeadkeys";
   };
-  
 
   services.displayManager.sddm.enable = true;
   services.displayManager.sddm.wayland.enable = true;
@@ -214,7 +236,10 @@ in {
   users.users.${username} = {
     isNormalUser = true;
     createHome = true;
-    extraGroups = [ "wheel" "dialout" ];
+    extraGroups = [
+      "wheel"
+      "dialout"
+    ];
     # Initial login only; the user may change the password with passwd.
     initialPassword = "mct";
     shell = pkgs.bashInteractive;
@@ -235,44 +260,51 @@ in {
     ];
 
     fontconfig.defaultFonts = {
-      monospace = [ "JetBrainsMono Nerd Font" "FiraCode Nerd Font" "UbuntuMono Nerd Font" ];
+      monospace = [
+        "JetBrainsMono Nerd Font"
+        "FiraCode Nerd Font"
+        "UbuntuMono Nerd Font"
+      ];
       sansSerif = [ "Noto Sans" ];
       serif = [ "Noto Serif" ];
     };
   };
 
   # Provide the installer script and a one-shot user service (disabled by default).
-  environment.systemPackages = (with pkgs; [
-    chromium
+  environment.systemPackages = (
+    with pkgs;
+    [
+      chromium
 
-    # KDE apps
-    kdePackages.konsole
-    kdePackages.kate
-    kdePackages.kcalc
-    kdePackages.kwallet-pam
+      # KDE apps
+      kdePackages.konsole
+      kdePackages.kate
+      kdePackages.kcalc
+      kdePackages.kwallet-pam
 
-    # Must-have tooling
-    gitFull
+      # Must-have tooling
+      gitFull
 
-    # Editor
-    micro
+      # Editor
+      micro
 
-    # CLI basics you asked for
-    curl
-    wget
-    jq
-    unzip
-    zip
-    tree
-    ripgrep
-    wl-clipboard
-    magic-wormhole
+      # CLI basics you asked for
+      curl
+      wget
+      jq
+      unzip
+      zip
+      tree
+      ripgrep
+      wl-clipboard
+      magic-wormhole
 
-    # USB/IP client tools for Hyper-V USB passthrough.  Harmless on QEMU and
-    # VMware; vhci_hcd is loaded only by the Hyper-V-conditioned systemd unit.
-    config.boot.kernelPackages.usbip
+      # USB/IP client tools for Hyper-V USB passthrough.  Harmless on QEMU and
+      # VMware; vhci_hcd is loaded only by the Hyper-V-conditioned systemd unit.
+      config.boot.kernelPackages.usbip
 
-  ]);
+    ]
+  );
 
   # Bash: ls colors + LS_COLORS via dircolors
   programs.bash = {
@@ -289,7 +321,7 @@ in {
   # Locale defaults (Germany)
   i18n.defaultLocale = "de_DE.UTF-8";
   console.useXkbConfig = true;
-  
+
   # Sensible base
   system.stateVersion = "26.05";
 }
