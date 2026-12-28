@@ -1,0 +1,57 @@
+# Select finalized Golden lineages; run consecutive builds for each listed architecture.
+[workflow]
+mode = "classroom"
+golden = ["amd64/golden-26.11"]
+
+[repositories.MCT-Lernpfad]
+path = "../MCT-Lernpfad"
+guest = { method = "git", origin = "https://forgejo.meisterk.de/Microcontrollertechnik/MCT-Lernpfad.git", checkout = "master", setup = "learning-path" }
+
+[repositories.MCT_I3A]
+path = "../MCT_I3A"
+guest = { method = "git", origin = "https://forgejo.meisterk.de/Microcontrollertechnik/MCT_I3A.git", checkout = "classroom" }
+
+[repositories.MCT_E3A]
+path = "../MCT_E3A"
+guest = { method = "git", origin = "https://forgejo.meisterk.de/Microcontrollertechnik/MCT_E3A.git", checkout = "classroom" }
+
+[repositories.SA1_I3A]
+path = "../SA1_I3A"
+guest = { method = "git", origin = "https://forgejo.meisterk.de/donner/SA1_I3A_{student}.git", checkout = "source-branch" }
+
+[repositories.MCT_AP26]
+path = "../MCT_AP26"
+
+[repositories.MCT-Template]
+path = "../MCT-Template"
+
+[deployment.classroom]
+shared = ["MCT-Lernpfad"]
+I3A = ["MCT_I3A"]
+E3A = ["MCT_E3A"]
+
+[deployment.lockdown]
+shared = ["MCT-Lernpfad"]
+I3A = ["SA1_I3A"]
+# For a joint exam, refer both classes to the same exam repository entry.
+
+[classroom]
+# SOPS-encrypted assignment paths on the preparation host. stage-rollout writes
+# plaintext CSVs and a baked state record on the private SSD. IDs are two digits.
+host_prefix = "bunny"
+assignments = "rollout-bunny.sops.csv"
+
+[forgejo]
+# Forgejo endpoint used for per-student exam repositories. Students use HTTPS only.
+host = "forgejo.meisterk.de"
+exam_owner = "donner"
+
+[lockdown]
+host_prefix = "sharky"
+assignments = "rollout-sharky.sops.csv"
+
+[run]
+vms_include = ["I3A", "E3A"]
+vms_exclude = []
+dry_run = false
+keep_failed_vm_running = false

@@ -21,5 +21,5 @@ def find_repositories(root: Path) -> list[tuple[str, Path]]:
     from mct_vm.config import load_config
 
     assert_git_repo_root(root)
-    cfg = load_config(root / "scripts/config/config.toml")
+    cfg = load_config(root / "scripts/config/vms.toml")
     return [(".", root), *((name, repo.path) for name, repo in cfg.repositories.items())]

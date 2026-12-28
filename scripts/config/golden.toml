@@ -1,0 +1,64 @@
+# Golden: new image, preparation and finalization.
+[workflow]
+arch = "amd64"
+
+[paths]
+# Root for architecture-separated VM images. mct-vm automatically uses
+# <vm_images_root>/<arch>/, so amd64 and arm64 lineages can never collide.
+# Derived VM artifacts are placed below the active golden image, e.g.
+# ~/VirtualMashines/arm64/golden-26.09/bunny02.qcow2.
+vm_images_root = "~/VirtualMashines"
+
+# Runtime logs written by VM/golden preparation and rollout.
+logs_dir = "logs"
+
+[golden_image]
+# Stable name of the valuable manually prepared golden image. mct-vm derives:
+#   golden-26.09.preparing.qcow2  - automatic preparation (disposable)
+#   golden-26.09.building.qcow2   - automatically prepared manual-work image
+#   golden-26.09.finalizing.qcow2 - disposable finalization copy
+#   golden-26.09.finalized.qcow2  - immutable source for build-vms
+# and matching *.OVMF_VARS.fd files automatically.
+file = "golden-26.11.qcow2"
+
+# Page Chromium opens in the finalized golden image. Installed as managed policy
+# only on the .finalizing copy, never on the protected manual golden itself.
+browser_start_page = "~/reference/www.arduino.cc/en/Reference/HomePage.html"
+
+[provisioning]
+# Public repository cloned into /home/student/NixOS-Bunny on first boot.
+# build-golden requires the local NixOS-Bunny HEAD to be clean and to match the
+# published HEAD of this exact repository, so later build-vms runs cannot
+# accidentally evaluate a different configuration from the one used to build
+# the Golden image.
+nixos_bunny_bootstrap_repo = "https://github.com/BerndDonner/NixOS-Bunny.git"
+
+# Private SSH key used while mct-vm builds golden/per-student images. The public
+# half is versioned as assets/ssh/mct-vm-setup.pub.
+preparation_host_key = "~/.ssh/mct-vm-setup"
+
+[images]
+# Logical capacity of every newly built Bunny disk image. QCOW2 is sparse, so
+# this does not reserve 64 GiB on the host. Repart builds both architectures
+# directly at this capacity; build-golden verifies it without resizing.
+disk_size_gib = 64
+
+# Ask the guest filesystems to release unused blocks before successful shutdown.
+optimize_image_size = true
+
+# Teacher inventory: local working copies are siblings of NixOS-Bunny.
+# Guest origin is independent of every local Git remote.
+
+[repositories.golden-files-to-copy]
+path = "../golden-files-to-copy"
+guest = { method = "overlay", destination = "~" }
+
+# shared applies to every selected class in this stage. Class keys match CSV.
+# Entries without guest configuration are teacher-only.
+
+[deployment.golden]
+shared = ["golden-files-to-copy"]
+
+[run]
+dry_run = false
+keep_failed_vm_running = false

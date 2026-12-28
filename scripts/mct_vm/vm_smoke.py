@@ -26,7 +26,7 @@ from .runtime import (
 
 
 def _snapshot(cfg: AppConfig) -> Path:
-    # Nix's Git flake snapshot includes tracked dirty config.toml changes, not
+    # Nix's Git flake snapshot includes tracked dirty tracked configuration changes, not
     # ignored assignment CSVs or arbitrary files from the teacher's checkout.
     # Metadata alone can report a path without materializing the source tree.
     # Archive explicitly copies the locked flake and its inputs into the store.
@@ -38,14 +38,15 @@ def _snapshot(cfg: AppConfig) -> Path:
     if not isinstance(path, str) or not path:
         raise RuntimeError("Nix flake archive did not return a source path.")
     source = Path(path)
-    required = ("flake.nix", "flake.lock", "scripts/config/config.toml")
+    required = ("flake.nix", "flake.lock", "scripts/config/golden.toml", "scripts/config/vms.toml")
     missing = [name for name in required if not (source / name).is_file()]
     if missing:
         raise RuntimeError(f"Incomplete Nix flake archive at {source}: missing {', '.join(missing)}")
-    config = tomllib.loads((source / "scripts/config/config.toml").read_text(encoding="utf-8"))
+    config = tomllib.loads((source / "scripts/config/golden.toml").read_text(encoding="utf-8"))
+    vms = tomllib.loads((source / "scripts/config/vms.toml").read_text(encoding="utf-8"))
     if (config["workflow"]["arch"] != cfg.arch
             or config["images"]["disk_size_gib"] != cfg.image_disk_size_gib
-            or config["classroom"]["host_prefix"] != cfg.classroom_prefix):
+            or vms["classroom"]["host_prefix"] != cfg.classroom_prefix):
         raise RuntimeError("The workflow configuration changed during smoke-test preparation.")
     return source
 
@@ -228,7 +229,7 @@ def vm_smoke_test(cfg: AppConfig) -> int:
                 boot("2/4: regular boot without initialization, then nixos-rebuild")
                 check("golden", 1, "inactive")
                 guest_source = _send_snapshot(cfg, archive)
-                _guest(cfg, _REBUILD, guest_source, target, timeout=3600)
+                _guest(cfg, _REBUILD, guest_source, target + "-" + cfg.arch, timeout=3600)
                 shutdown()
 
                 boot("3/4: generation 2, delete old generations and garbage collect")

@@ -22,7 +22,7 @@ class VMSnapshotTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.source = Path(temporary.name) / "materialized-source"
         self.cfg = config.load_config()
-        for name in ("flake.nix", "flake.lock", "scripts/config/config.toml"):
+        for name in ("flake.nix", "flake.lock", "scripts/config/golden.toml", "scripts/config/vms.toml"):
             destination = self.source / name
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / name, destination)
@@ -114,7 +114,7 @@ class VMSmokeTests(unittest.TestCase):
         self.assertEqual(calls[1].args[5], "inactive")
         self.assertIn("nixos-rebuild switch", calls[2].args[1])
         self.assertEqual(calls[2].args[2], "/tmp/test-snapshot")
-        self.assertEqual(calls[2].args[3], self.cfg.classroom_prefix + "00")
+        self.assertEqual(calls[2].args[3], self.cfg.classroom_prefix + "00-" + self.cfg.arch)
         self.assertEqual(calls[3].args[3], "2")
         self.assertIn("nix-collect-garbage", calls[4].args[1])
         self.assertEqual(calls[5].args[3], "1")

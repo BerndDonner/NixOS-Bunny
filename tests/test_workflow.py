@@ -125,8 +125,10 @@ class WorkflowTests(unittest.TestCase):
     def test_rollout_image_path_is_derived_not_configured(self):
         cfg = config.load_config()
         self.assertEqual(cfg.rollout_prepared_images_dir, ROOT / "images")
-        text = config.CONFIG_PATH.read_text()
-        old_config = self.root / "config.toml"
+        text = (config.CONFIG_DIR / "rollout.toml").read_text()
+        for name in ("golden.toml", "vms.toml"):
+            (self.root / name).write_bytes((config.CONFIG_DIR / name).read_bytes())
+        old_config = self.root / "rollout.toml"
         old_config.write_text(text.replace("[rollout]", '[rollout]\nprepared_images_dir = "images"'))
         with self.assertRaisesRegex(ValueError, r"unknown key\(s\) in \[rollout\]: prepared_images_dir"):
             config.load_config(old_config)

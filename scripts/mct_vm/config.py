@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 import re
+import json
 import tomllib
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, fields, replace
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -11,7 +12,7 @@ from urllib.parse import urlsplit
 SCRIPTS_ROOT = Path(__file__).resolve().parents[1]
 REPO_ROOT = SCRIPTS_ROOT.parent
 CONFIG_DIR = SCRIPTS_ROOT / "config"
-CONFIG_PATH = CONFIG_DIR / "config.toml"
+CONFIG_PATH = CONFIG_DIR / "vms.toml"
 
 
 @dataclass(frozen=True)
@@ -73,6 +74,7 @@ class AppConfig:
     rollout_windows_vm_directory: str
     rollout_windows_domain: str
     run: RunConfig
+    golden_refs: tuple[str, ...] = ()
 
     @property
     def vm_images_dir(self) -> Path:
@@ -168,7 +170,18 @@ class AppConfig:
         return self.vm_artifacts_dir_for(self.arch)
 
     def vm_artifacts_dir_for(self, arch: str) -> Path:
+        if self.golden_refs:
+            refs = [ref for ref in self.golden_refs if ref.startswith(arch + "/")]
+            if len(refs) != 1:
+                raise ValueError(f"Select exactly one {arch} Golden lineage in vms.toml")
+            return self.vm_images_root / refs[0]
         return self.vm_images_root / arch / self.golden_image.stem
+
+    def for_lineage(self, ref: str) -> AppConfig:
+        arch = ref.split("/")[0]
+        image = self.vm_images_root / (ref + ".qcow2")
+        return replace(self, arch=arch, golden_image=image, golden_vars=self._vars_for(image))
+
 
     @property
     def rollout_staging_source_dir(self) -> Path:
@@ -188,38 +201,38 @@ class AppConfig:
 def _table(data: dict[str, Any], name: str, allowed: set[str]) -> dict[str, Any]:
     value = data.get(name, {})
     if not isinstance(value, dict):
-        raise ValueError(f"config.toml: [{name}] must be a table")
+        raise ValueError(f"configuration: [{name}] must be a table")
     unknown = sorted(set(value) - allowed)
     if unknown:
-        raise ValueError(f"config.toml: unknown key(s) in [{name}]: {', '.join(unknown)}")
+        raise ValueError(f"configuration: unknown key(s) in [{name}]: {', '.join(unknown)}")
     return value
 
 
 def _required_str(table: dict[str, Any], key: str, section: str) -> str:
     value = table.get(key)
     if not isinstance(value, str) or not value.strip():
-        raise ValueError(f"config.toml: [{section}].{key} must be a non-empty string")
+        raise ValueError(f"configuration: [{section}].{key} must be a non-empty string")
     return value.strip()
 
 
 def _optional_str(table: dict[str, Any], key: str, section: str, default: str = "") -> str:
     value = table.get(key, default)
     if not isinstance(value, str):
-        raise ValueError(f"config.toml: [{section}].{key} must be a string")
+        raise ValueError(f"configuration: [{section}].{key} must be a string")
     return value.strip()
 
 
 def _bool(table: dict[str, Any], key: str, section: str, default: bool) -> bool:
     value = table.get(key, default)
     if not isinstance(value, bool):
-        raise ValueError(f"config.toml: [{section}].{key} must be true or false")
+        raise ValueError(f"configuration: [{section}].{key} must be true or false")
     return value
 
 
 def _positive_int(table: dict[str, Any], key: str, section: str) -> int:
     value = table.get(key)
     if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
-        raise ValueError(f"config.toml: [{section}].{key} must be a positive integer")
+        raise ValueError(f"configuration: [{section}].{key} must be a positive integer")
     return value
 
 
@@ -234,7 +247,7 @@ def _string_list(
         not isinstance(item, str) or not item.strip() for item in value
     ):
         raise ValueError(
-            f"config.toml: [{section}].{key} must be an array of non-empty strings"
+            f"configuration: [{section}].{key} must be an array of non-empty strings"
         )
     return tuple(item.strip() for item in value)
 
@@ -322,17 +335,60 @@ def _parse_repositories(data: dict[str, Any], host: str, owner: str):
     return repos, deployment
 
 
-def load_config(path: Path = CONFIG_PATH) -> AppConfig:
-    if not path.is_file():
-        raise FileNotFoundError(f"Configuration not found: {path}")
-
+def _read_toml(path: Path) -> dict[str, Any]:
     with path.open("rb") as f:
-        data = tomllib.load(f)
+        return tomllib.load(f)
 
+
+def load_config(path: Path = CONFIG_PATH, *, phase: str = "all") -> AppConfig:
+    directory = path.parent
+    if phase == "staged":
+        return _load_staged(directory)
+    g = _read_toml(directory / "golden.toml")
+    v = _read_toml(directory / "vms.toml")
+    r = _read_toml(directory / "rollout.toml")
+    for name, section, allowed in (
+        ("golden", g, {"workflow", "paths", "golden_image", "provisioning", "images", "repositories", "deployment", "run"}),
+        ("vms", v, {"workflow", "repositories", "deployment", "classroom", "forgejo", "lockdown", "run"}),
+        ("rollout", r, {"rollout", "run"}),
+    ):
+        unknown = set(section) - allowed
+        if unknown:
+            raise ValueError(f"{name}.toml: unknown sections: {sorted(unknown)}")
+    _table(g, "workflow", {"arch"})
+    _table(v, "workflow", {"mode", "golden"})
+    refs = _string_list(v["workflow"], "golden", "workflow", ())
+    if not refs or any(not re.fullmatch(r"(amd64|arm64)/[A-Za-z0-9][A-Za-z0-9_.-]*", ref)
+                       or ref.endswith(".qcow2") for ref in refs):
+        raise ValueError("vms.toml: select Golden lineages as amd64/name or arm64/name")
+    if len({ref.split("/")[0] for ref in refs}) != len(refs):
+        raise ValueError("vms.toml: select at most one Golden per architecture")
+    if set(g.get("repositories", {})) & set(v.get("repositories", {})):
+        raise ValueError("Repository names must be unique across Golden and VM configs")
+    run_g = _table(g, "run", {"dry_run", "keep_failed_vm_running"})
+    run_v = _table(v, "run", {"dry_run", "keep_failed_vm_running", "vms_include", "vms_exclude"})
+    run_r = _table(r, "run", {"dry_run", "rollout_include", "rollout_exclude", "redeploy_even_if_current",
+                              "extra_diagnostics", "rollout_without_verification"})
+    for controls in (run_g, run_v, run_r):
+        for f in fields(RunConfig):
+            if f.name in controls:
+                (_bool if isinstance(f.default, bool) else _string_list)(controls, f.name, "run", f.default)
+    run = {**run_g, **run_v, **run_r}
+    if phase == "all":
+        run.update(dry_run=any(c.get("dry_run", False) for c in (run_g, run_v, run_r)))
+    if phase in ("golden", "vms"):
+        controls = run_g if phase == "golden" else run_v
+        run.update(dry_run=controls.get("dry_run", False),
+                   keep_failed_vm_running=controls.get("keep_failed_vm_running", False))
+    if phase == "rollout":
+        run.update(dry_run=run_r.get("dry_run", False))
+    data = {**g, **v, **r, "workflow": {"arch": g["workflow"]["arch"], "mode": v["workflow"]["mode"]},
+            "repositories": {**g["repositories"], **v["repositories"]},
+            "deployment": {**g["deployment"], **v["deployment"]}, "run": run}
     allowed_sections = {"workflow", "paths", "golden_image", "provisioning", "images", "repositories", "deployment", "classroom", "forgejo", "lockdown", "rollout", "run"}
     unknown_sections = sorted(set(data) - allowed_sections)
     if unknown_sections:
-        raise ValueError(f"config.toml: unknown section(s): {', '.join(unknown_sections)}")
+        raise ValueError(f"configuration: unknown section(s): {', '.join(unknown_sections)}")
 
     workflow = _table(data, "workflow", {"mode", "arch"})
     paths = _table(data, "paths", {"vm_images_root", "logs_dir"})
@@ -360,20 +416,22 @@ def load_config(path: Path = CONFIG_PATH) -> AppConfig:
 
     mode = _required_str(workflow, "mode", "workflow").lower()
     if mode not in {"classroom", "lockdown"}:
-        raise ValueError("config.toml: [workflow].mode must be 'classroom' or 'lockdown'")
+        raise ValueError("configuration: [workflow].mode must be 'classroom' or 'lockdown'")
 
     arch = _required_str(workflow, "arch", "workflow").lower()
     if arch not in {"amd64", "arm64"}:
-        raise ValueError("config.toml: [workflow].arch must be 'amd64' or 'arm64'")
+        raise ValueError("configuration: [workflow].arch must be 'amd64' or 'arm64'")
 
     vm_images_root = _path(_required_str(paths, "vm_images_root", "paths"))
     vm_images_dir = vm_images_root / arch
     logs_dir = _path(_required_str(paths, "logs_dir", "paths"))
 
     golden_name = _required_str(golden, "file", "golden_image")
-    golden_path = _path(golden_name, base=vm_images_dir)
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*\.qcow2", golden_name):
+        raise ValueError("configuration: Golden must be a filename, not a path")
+    golden_path = vm_images_dir / golden_name
     if golden_path.suffix != ".qcow2":
-        raise ValueError("config.toml: [golden_image].file must name a .qcow2 image")
+        raise ValueError("configuration: [golden_image].file must name a .qcow2 image")
     golden_vars = golden_path.with_suffix(".OVMF_VARS.fd")
 
     forgejo_host = _required_str(forgejo, "host", "forgejo")
@@ -420,6 +478,7 @@ def load_config(path: Path = CONFIG_PATH) -> AppConfig:
             rollout, "windows_vm_directory", "rollout"
         ),
         rollout_windows_domain=_required_str(rollout, "windows_domain", "rollout"),
+        golden_refs=refs if phase in ("vms", "rollout") else (),
         run=RunConfig(**{
             f.name: (_bool if isinstance(f.default, bool) else _string_list)(
                 run, f.name, "run", f.default)
@@ -431,7 +490,37 @@ def load_config(path: Path = CONFIG_PATH) -> AppConfig:
         for course in result.deployment[mode]:
             if course != "shared":
                 result.selected_repositories(mode, course)
+    if phase == "vms":
+        result = result.for_lineage(refs[0])
     return result
+
+
+def _load_staged(directory: Path) -> AppConfig:
+    raw = _read_toml(directory / "rollout.toml")
+    if set(raw) - {"rollout", "run"}:
+        raise ValueError("Invalid staged rollout.toml sections")
+    rollout = _table(raw, "rollout", {"staging_dir", "windows_vm_directory", "windows_domain"})
+    run = _table(raw, "run", {"dry_run", "rollout_include", "rollout_exclude",
+                             "redeploy_even_if_current", "extra_diagnostics", "rollout_without_verification"})
+    baked = json.loads((directory / "rollout-state.json").read_text(encoding="utf-8"))
+    mode = baked["mode"]
+    if mode not in ("classroom", "lockdown"):
+        raise ValueError("Invalid staged mode")
+    prefixes = [baked[k] for k in ("classroom_prefix", "lockdown_prefix")]
+    if len(set(prefixes)) != 2 or any(not re.fullmatch(r"[a-z][a-z0-9-]{0,60}", v) for v in prefixes):
+        raise ValueError("Invalid staged VM prefixes")
+    if (baked["windows_domain"] != rollout["windows_domain"]
+            or baked["windows_root"] != rollout["windows_vm_directory"]):
+        raise ValueError("Staged Windows domain/root cannot be changed after staging")
+    root = directory.parent.parent
+    # Preparation-only values are intentionally unavailable on the SSD.
+    return AppConfig(mode, "amd64", root, root / "logs", root / "unused.qcow2",
+                     root / "unused.fd", "", "", root / "unused", 0, False, {}, {},
+                     "", "", *prefixes, directory / "rollout-bunny.csv", directory / "rollout-sharky.csv",
+                     None, _required_str(rollout, "windows_vm_directory", "rollout"),
+                     _required_str(rollout, "windows_domain", "rollout"),
+                     RunConfig(**{f.name: (_bool if isinstance(f.default, bool) else _string_list)(
+                         run, f.name, "run", f.default) for f in fields(RunConfig)}))
 
 
 def print_run_controls(cfg: AppConfig) -> None:

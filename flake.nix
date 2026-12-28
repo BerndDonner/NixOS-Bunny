@@ -15,20 +15,16 @@
       systems = [ x86System armSystem ];
       lib = nixpkgs.lib;
 
-      toolConfig = builtins.fromTOML (builtins.readFile ./scripts/config/config.toml);
-      imageDiskSizeGiB = toolConfig.images.disk_size_gib;
-      forgejoHost = toolConfig.forgejo.host;
-      nixosBunnyBootstrapRepo = toolConfig.provisioning.nixos_bunny_bootstrap_repo;
-      targetArch = toolConfig.workflow.arch;
-      targetSystem =
-        if targetArch == "amd64" then x86System
-        else if targetArch == "arm64" then armSystem
-        else throw "Unsupported [workflow].arch in scripts/config/config.toml: ${targetArch}";
+      goldenConfig = builtins.fromTOML (builtins.readFile ./scripts/config/golden.toml);
+      vmConfig = builtins.fromTOML (builtins.readFile ./scripts/config/vms.toml);
+      imageDiskSizeGiB = goldenConfig.images.disk_size_gib;
+      forgejoHost = vmConfig.forgejo.host;
+      nixosBunnyBootstrapRepo = goldenConfig.provisioning.nixos_bunny_bootstrap_repo;
 
       # Host names are pure functions of the configured prefix and two-digit
       # ID. No student identity is part of the flake or Nix store.
       hostNames = mode: builtins.genList (n:
-        toolConfig.${mode}.host_prefix + (if n < 10 then "0" else "") + toString n
+        vmConfig.${mode}.host_prefix + (if n < 10 then "0" else "") + toString n
       ) 100;
 
       mkHost = system: { host, lockdown ? false }: nixpkgs.lib.nixosSystem {
@@ -118,9 +114,11 @@
           };
         });
 
-      # Existing guest rebuild selectors follow the configured workflow. The
-      # two image package sets are independent of that selection.
-      nixosConfigurations = configsBySystem.${targetSystem};
+      # Never infer the guest architecture from a teacher's current selection.
+      nixosConfigurations =
+        lib.mapAttrs' (host: value: lib.nameValuePair (host + "-amd64") value) configsBySystem.${x86System}
+        // lib.mapAttrs' (host: value: lib.nameValuePair (host + "-arm64") value) configsBySystem.${armSystem}
+        // lib.mapAttrs (host: _: throw "Choose architecture explicitly: sudo nixos-rebuild switch --flake .#${host}-amd64 or .#${host}-arm64") configsBySystem.${x86System};
       packages = lib.genAttrs systems packagesFor;
     };
 }

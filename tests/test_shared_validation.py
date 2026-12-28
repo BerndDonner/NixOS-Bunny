@@ -88,20 +88,25 @@ class SharedValidationTests(unittest.TestCase):
 
     def test_run_defaults_and_strict_types(self):
         defaults = config.RunConfig()
-        fixture = self.root / "config.toml"
-        heading = config.CONFIG_PATH.read_text().split("[run]")[0] + "[run]\n"
-        fixture.write_text(heading)
+        headings = {name: (config.CONFIG_DIR / name).read_text().split("[run]")[0] + "[run]\n"
+                    for name in ("golden.toml", "vms.toml", "rollout.toml")}
+        for name, heading in headings.items():
+            (self.root / name).write_text(heading)
+        fixture = self.root / "vms.toml"
         self.assertEqual(config.load_config(fixture).run, defaults)
         self.assertEqual(defaults.non_default_items(), [])
-        fixture.write_text(heading + 'vms_include = [" I3A "]\ndry_run = true\n')
+        fixture.write_text(headings["vms.toml"] + 'vms_include = [" I3A "]\ndry_run = true\n')
         self.assertEqual(config.load_config(fixture).run.non_default_items(),
                          [("vms_include", ("I3A",)), ("dry_run", True)])
         for field in fields(defaults):
+            name = "rollout.toml" if field.name.startswith("rollout_") or field.name in (
+                "redeploy_even_if_current", "extra_diagnostics") else "vms.toml"
             invalid = '"true"' if isinstance(field.default, bool) else '[" "]'
-            fixture.write_text(heading + f"{field.name} = {invalid}\n")
+            (self.root / name).write_text(headings[name] + f"{field.name} = {invalid}\n")
             with self.subTest(field=field.name), self.assertRaisesRegex(ValueError, field.name):
                 config.load_config(fixture)
-        fixture.write_text(heading + "unknown = true\n")
+            (self.root / name).write_text(headings[name])
+        fixture.write_text(headings["vms.toml"] + "unknown = true\n")
         with self.assertRaisesRegex(ValueError, "unknown key"):
             config.load_config(fixture)
 

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import sys
 from contextlib import contextmanager, nullcontext
+from functools import cache
 from pathlib import Path
 import os
 import tempfile
@@ -13,7 +14,7 @@ from .csv_model import validate_identities
 from .golden import build_golden, finalize_golden
 from .images import build_rollout_images
 from .manual_golden import manual_golden
-from .vm_build import build_vms
+from .vm_build import build_vms, _prompt_lockdown_password
 from .vm_smoke import vm_smoke_test
 from .reset import (
     reset_finalized_golden,
@@ -74,7 +75,7 @@ def _short_usage() -> None:
     print("\nBuild and deployment pipeline:\n  " + "\n  ".join(PIPELINE[1:]))
     print("\nWindows exam cleanup:\n  cleanup-rollout")
     print("\nReset commands:\n  " + "\n  ".join(RESET_COMMANDS))
-    print(f"All settings and command documentation are in {CONFIG_PATH}.")
+    print(f"Settings: golden.toml, vms.toml and rollout.toml in {CONFIG_PATH.parent}.")
 
 
 def _config_check(cfg: AppConfig) -> int:
@@ -89,7 +90,7 @@ def _config_check(cfg: AppConfig) -> int:
     devices = validate_private_devices(cfg, classroom) if cfg.mode == "classroom" else None
     build = active_build_rows(cfg, doc, devices=devices)
     deploy = select_rows(active, include=cfg.run.rollout_include, exclude=cfg.run.rollout_exclude)
-    print("config.toml and assignment identities OK")
+    print("Phase configs and assignment identities OK")
     print(f"  mode                    : {cfg.mode}")
     print(f"  architecture            : {cfg.arch}")
     print(f"  VM assignments          : {cfg.assignments_file}")
@@ -107,7 +108,9 @@ def _config_check(cfg: AppConfig) -> int:
     print(f"  Bunny setup public key  : {cfg.provisioning_public_key}")
     print(f"  browser start page      : {cfg.browser_start_page}")
     print(f"  active host prefix      : {cfg.host_prefix}")
-    print(f"  SSD staging source      : {cfg.rollout_staging_source_dir}")
+    print(f"  Selected Golden lineages: {cfg.golden_refs or (cfg.arch + '/' + cfg.golden_image.stem,)}")
+    if not cfg.golden_refs or any(ref.startswith("amd64/") for ref in cfg.golden_refs):
+        print(f"  SSD staging source      : {cfg.rollout_staging_source_dir}")
     print(f"  SSD staging root        : {cfg.rollout_staging_dir or '(not configured)'}")
     if cfg.rollout_staging_dir is not None:
         print(f"  SSD staging target      : {cfg.rollout_staging_dir / 'images'}")
@@ -189,8 +192,12 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     try:
-        cfg = load_config()
         command = args[0]
+        phase = ("staged" if command in {"rollout", "cleanup-rollout"} else
+                 "golden" if command in {"build-golden", "manual-golden", "finalize-golden", "reset-golden", "reset-finalized-golden", "vm-smoke-test"} else
+                 "vms" if command in {"build-vms", "build-rollout-images", "reset-vms", "reset-rollout-images"} else
+                 "rollout" if command == "stage-rollout" else "vms" if command == "check-config" else "all")
+        cfg = load_config(phase=phase)
 
         if command in SSH_SETUP_COMMANDS:
             verify_provisioning_key_pair(
@@ -222,7 +229,14 @@ def main(argv: list[str] | None = None) -> int:
         }
         needs_lock = command in (set(PIPELINE[1:-1]) | set(RESET_COMMANDS) | {"vm-smoke-test"})
         with build_lock() if needs_lock and sys.platform == "linux" and not cfg.run.dry_run else nullcontext():
-            result = handlers[command](cfg)
+            result = 0
+            configs = [cfg.for_lineage(ref) for ref in cfg.golden_refs] if phase == "vms" and getattr(cfg, "golden_refs", ()) else [cfg]
+            password_provider = cache(_prompt_lockdown_password)
+            for active_cfg in configs:
+                result = (build_vms(active_cfg, password_provider=password_provider)
+                          if command == "build-vms" else handlers[command](active_cfg))
+                if result:
+                    break
         if result == 0 and not cfg.run.dry_run:
             _print_next_step(command, cfg)
         return result

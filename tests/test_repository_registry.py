@@ -45,7 +45,9 @@ class RepositoryRegistryTests(unittest.TestCase):
 
     def test_invalid_configuration(self):
         original = config.CONFIG_PATH.read_text()
-        cfgfile = self.root / "config.toml"
+        cfgfile = self.root / "vms.toml"
+        for name in ("golden.toml", "rollout.toml"):
+            (self.root / name).write_bytes((config.CONFIG_DIR / name).read_bytes())
         for before, after in (
             ('I3A = ["MCT_I3A"]', 'I3A = ["UNKNOWN"]'),
             ('I3A = ["MCT_I3A"]', 'I3A = ["MCT_I3A", "MCT_E3A"]'),

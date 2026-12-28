@@ -73,12 +73,12 @@ class AssignmentTests(unittest.TestCase):
 
     def test_staged_config_references_only_plaintext(self):
         with tempfile.TemporaryDirectory() as temp:
-            file = Path(temp) / 'config.toml'
-            source = Path(__file__).resolve().parents[1] / 'scripts/config/config.toml'
+            file = Path(temp) / 'rollout.toml'
+            source = Path(__file__).resolve().parents[1] / 'scripts/config/rollout.toml'
             file.write_bytes(source.read_bytes())
             stage._prepare_staged_config(file)
-            self.assertIn('assignments = "rollout-bunny.csv"', file.read_text())
-            self.assertIn('assignments = "rollout-sharky.csv"', file.read_text())
+            self.assertIn('staging_dir = ""', file.read_text())
+            self.assertNotIn("assignments =", file.read_text())
             self.assertNotIn('.sops.csv"', file.read_text())
 
 
