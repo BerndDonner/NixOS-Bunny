@@ -9,6 +9,7 @@ from .config import AppConfig
 from .csv_model import require_fields
 from .golden import ensure_no_live_golden_session
 from .private_devices import active_build_rows
+from .provenance import golden_record_path, vm_record_path, read_record, write_record
 
 
 def _selected_vms(cfg: AppConfig) -> list[str]:
@@ -35,6 +36,13 @@ def _remove_vm_family(cfg: AppConfig, *, vms: list[str], include_vm: bool) -> No
         paths: list[Path] = []
         if include_vm:
             paths.extend(artifacts.vm_paths(cfg.vm_artifacts_dir))
+            paths.append(vm_record_path(cfg.vm_artifacts_dir, vm))
+        elif not cfg.run.dry_run:
+            record_path = vm_record_path(cfg.vm_artifacts_dir, vm)
+            if record_path.is_file():
+                record = read_record(record_path)
+                record.pop("exports", None)
+                write_record(record_path, record)
         paths.extend(artifacts.rollout_paths(cfg.vm_artifacts_dir))
         _remove(paths, dry_run=cfg.run.dry_run)
 
@@ -95,6 +103,7 @@ def reset_finalized_golden(cfg: AppConfig) -> int:
             cfg.golden_finalizing_vars,
             cfg.golden_finalized_image,
             cfg.golden_finalized_vars,
+            golden_record_path(cfg.golden_finalized_image),
         ],
         dry_run=cfg.run.dry_run,
     )
@@ -114,6 +123,7 @@ def reset_golden(cfg: AppConfig) -> int:
         cfg.golden_vars,
         cfg.golden_building_image,
         cfg.golden_building_vars,
+        golden_record_path(cfg.golden_image),
     ]
     existing_valuable = [path for path in valuable if path.exists()]
     if not existing_valuable:
@@ -149,6 +159,7 @@ def reset_golden(cfg: AppConfig) -> int:
             cfg.golden_finalizing_vars,
             cfg.golden_finalized_image,
             cfg.golden_finalized_vars,
+            golden_record_path(cfg.golden_finalized_image),
         ],
         dry_run=cfg.run.dry_run,
     )

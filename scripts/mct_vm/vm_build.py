@@ -14,10 +14,11 @@ from repo_common import assert_git_repo_root, git
 
 from .artifacts import image_artifacts, pair_state
 from .boot import single_boot_entry_script
-from .config import AppConfig, Repository
+from .config import AppConfig, Repository, REPO_ROOT
 from .csv_model import CsvRow, validate_identities
 from .golden import require_clean_published_source
 from .private_devices import active_build_rows
+from .provenance import finalized_golden, identity, read_record, require_same, vm_record_path, write_record
 from . import learning_path
 from .runtime import (
     copy_qcow2,
@@ -261,10 +262,12 @@ def _lockdown_finalize_script(password: str) -> str:
 
 target=$1
 expected_hostname=$2
+expected_system=$3
 fail() { echo "ERROR: $*" >&2; exit 1; }
 
 echo "Switching to final lockdown generation: $target"
 nixos-rebuild switch --flake "/home/student/NixOS-Bunny#$target"
+[[ "$(readlink -f /run/current-system)" == "$expected_system" ]] || fail "unexpected Nix system"
 
 # Keep only the current system generation so the bootloader cannot be used to
 # select an older classroom generation without the exam firewall.
@@ -401,7 +404,41 @@ def _describe_row(cfg: AppConfig, row: CsvRow) -> None:
         print(f"  final Nix : .#{row.vm}")
 
 
-def build_vms(cfg: AppConfig) -> int:
+def _system_identities(cfg: AppConfig, rows: list[CsvRow], revision: str) -> dict:
+    targets = [row.vm + "-" + cfg.arch for row in rows]
+    if cfg.mode == "lockdown":
+        targets += [row.vm + "-prepare-" + cfg.arch for row in rows]
+    encoded = json.dumps(json.dumps(targets))
+    apply = ('configs: builtins.listToAttrs (map (name: let system = '
+             'configs.${name}.config.system.build.toplevel; in '
+             '{ inherit name; value = { inherit (system) drvPath outPath; }; }) '
+             f'(builtins.fromJSON {encoded}))')
+    return json.loads(subprocess.check_output(
+        ["nix", "eval", "--no-update-lock-file", "--json",
+         f"git+file://{REPO_ROOT}?rev={revision}#nixosConfigurations", "--apply", apply],
+        cwd=REPO_ROOT, text=True))
+
+
+def _build_inputs(cfg: AppConfig, row: CsvRow, golden: dict, bundles: list, systems: dict, heads: dict) -> dict:
+    target = row.vm + "-" + cfg.arch
+    selected_systems = {target: systems[target]}
+    if cfg.mode == "lockdown":
+        prepare = row.vm + "-prepare-" + cfg.arch
+        selected_systems[prepare] = systems[prepare]
+    return {
+        "arch": cfg.arch, "mode": cfg.mode, "student": identity(row),
+        "golden_generation": golden["generation"], "systems": selected_systems,
+        "repositories": [
+            {"name": name, "branch": _guest_branch(repo, row.raw["forgejo"].strip(), branch),
+             "origin": repo.guest_origin(row.raw["forgejo"].strip()), "setup": repo.setup,
+             "checkout": repo.checkout,
+             "refs": heads[bundle]}
+            for repo, bundle, name, branch in bundles
+        ],
+    }
+
+
+def build_vms(cfg: AppConfig, *, password_provider=None) -> int:
     classroom, lockdown = validate_identities(cfg)
     rows = active_build_rows(cfg, classroom if cfg.mode == "classroom" else lockdown)
     if not rows:
@@ -424,37 +461,39 @@ def build_vms(cfg: AppConfig) -> int:
         print("Dry run: finished VM outputs would be skipped; missing ones would be rebuilt from the finalized golden.")
         return 0
 
-    # Resolve existing output before prompting or preparing bundles. A resumed
-    # build needs the same shared password as the earlier successful VMs.
-    pending = []
-    for row in rows:
-        artifacts = image_artifacts(row.vm)
-        state = pair_state(artifacts.qcow2(cfg.vm_artifacts_dir), artifacts.vars(cfg.vm_artifacts_dir))
-        if state == "partial":
-            raise RuntimeError(f"Inconsistent finished VM artifacts for {row.vm}; run reset-vms")
-        if state == "complete":
-            print(f"{row.vm}: finished output exists — SKIP")
-        else:
-            pending.append(row)
-    skipped_count = len(rows) - len(pending)
-    if not pending:
-        print(f"Build complete: 0 built, {skipped_count} already complete.")
-        return 0
-
+    check_ssh_port_free()
+    golden = finalized_golden(cfg)
     configuration_revision = require_clean_published_source(cfg, command="build-vms")
-    root_password = _prompt_lockdown_password() if cfg.mode == "lockdown" else None
+    systems = _system_identities(cfg, rows, configuration_revision)
     timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    run_log_dir = cfg.logs_dir / f"build-vms-{cfg.mode}-{timestamp}"
-    run_log_dir.mkdir(parents=True, exist_ok=True)
-    print(f"Logs: {run_log_dir}")
-
-    cfg.vm_artifacts_dir.mkdir(parents=True, exist_ok=True)
-
+    run_log_dir = cfg.logs_dir / f"build-vms-{cfg.mode}-{cfg.arch}-{timestamp}"
     with tempfile.TemporaryDirectory(prefix="mct-vm-bundles-") as temp_name:
-        bundles = _prepare_bundles(cfg, pending, Path(temp_name))
-        for course, entries in bundles.items():
-            for _repo, _bundle, name, branch in entries:
-                print(f"Repository bundle ready: {name} ({branch}, course {course})")
+        bundles = _prepare_bundles(cfg, rows, Path(temp_name))
+        heads = {bundle: sorted(subprocess.check_output(
+            ["git", "bundle", "list-heads", str(bundle)], text=True).splitlines())
+            for bundle in {entry[1] for entries in bundles.values() for entry in entries}}
+        inputs = {row.vm: _build_inputs(cfg, row, golden, bundles[row.raw["course"].strip()], systems, heads)
+                  for row in rows}
+        pending = []
+        for row in rows:
+            artifacts = image_artifacts(row.vm)
+            record_path = vm_record_path(cfg.vm_artifacts_dir, row.vm)
+            state = pair_state(artifacts.qcow2(cfg.vm_artifacts_dir), artifacts.vars(cfg.vm_artifacts_dir))
+            if state == "partial" or (state == "missing" and record_path.exists()):
+                raise RuntimeError(f"Inconsistent finished VM artifacts for {row.vm}; run reset-vms")
+            if state == "complete":
+                require_same(read_record(record_path)["inputs"], inputs[row.vm], label=row.vm)
+                print(f"{row.vm}: matching provenance — SKIP")
+            else:
+                pending.append(row)
+        skipped_count = len(rows) - len(pending)
+        if not pending:
+            print(f"Build complete: 0 built, {skipped_count} already complete.")
+            return 0
+        root_password = (password_provider or _prompt_lockdown_password)() if cfg.mode == "lockdown" else None
+        run_log_dir.mkdir(parents=True, exist_ok=True)
+        cfg.vm_artifacts_dir.mkdir(parents=True, exist_ok=True)
+        print(f"Logs: {run_log_dir}")
 
         built_count = 0
         for index, row in enumerate(pending, start=1):
@@ -507,7 +546,7 @@ def build_vms(cfg: AppConfig) -> int:
                     input_text=_sync_configuration_script(),
                 )
                 # The prepare configuration has the final hostname but no exam firewall.
-                target = vm if cfg.mode == "classroom" else f"{vm}-prepare"
+                target = (vm if cfg.mode == "classroom" else f"{vm}-prepare") + "-" + cfg.arch
                 print(f"[{vm}] nixos-rebuild -> .#{target}")
                 _run_logged(
                     [*ssh_base(cfg.preparation_host_key), f"sudo nixos-rebuild switch --flake /home/student/NixOS-Bunny#{shlex.quote(target)}"],
@@ -522,6 +561,11 @@ def build_vms(cfg: AppConfig) -> int:
                     log_path=vm_log,
                     echo=False,
                 )
+                current = _run_logged(
+                    [*ssh_base(cfg.preparation_host_key), "readlink -f /run/current-system"],
+                    log_path=vm_log, echo=False).stdout.strip()
+                if current != systems[target]["outPath"]:
+                    raise RuntimeError(f"Unexpected Nix system for {vm}: {current}")
                 actual_hostname = (hostname_proc.stdout or "").strip()
                 if actual_hostname != vm:
                     raise RuntimeError(f"hostname after reboot is {actual_hostname!r}, expected {vm!r}")
@@ -559,7 +603,7 @@ def build_vms(cfg: AppConfig) -> int:
                         log_path=vm_log, input_text=_validate_guest_script(),
                     )
                 if cfg.mode == "classroom":
-                    if cfg.optimize_image_size:
+                    if golden["optimize_image_size"]:
                         _run_logged(
                             [*ssh_base(cfg.preparation_host_key), "sudo fstrim -av"],
                             log_path=vm_log, check=False,
@@ -570,10 +614,10 @@ def build_vms(cfg: AppConfig) -> int:
                     # firewall is active, new provisioning SSH connections are
                     # intentionally blocked. Cleanup, validation and poweroff all
                     # happen inside this already-established connection.
-                    target = vm
+                    target = vm + "-" + cfg.arch
                     assert root_password is not None
                     print(f"[{vm}] switching to final lockdown generation and removing older generations...")
-                    quoted_args = " ".join(shlex.quote(arg) for arg in [target, target])
+                    quoted_args = " ".join(shlex.quote(arg) for arg in [target, vm, systems[target]["outPath"]])
                     # Start one root shell while the normal classroom generation still
                     # has provisioning sudo.  The root shell survives the switch to the
                     # hardened lockdown generation, where student is no longer in wheel.
@@ -602,6 +646,9 @@ def build_vms(cfg: AppConfig) -> int:
 
                 building_disk.replace(disk)
                 building_vars.replace(vars_file)
+                write_record(vm_record_path(cfg.vm_artifacts_dir, vm), {
+                    "inputs": inputs[vm], "revision": configuration_revision, "exports": {},
+                })
                 built_count += 1
                 print(f"[{vm}] DONE -> {disk.name}")
 

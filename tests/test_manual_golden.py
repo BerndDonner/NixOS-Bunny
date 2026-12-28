@@ -11,7 +11,7 @@ from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
-from mct_vm import cli, golden, manual_golden
+from mct_vm import cli, golden, manual_golden, provenance
 from mct_vm.config import load_config
 from dataclasses import replace
 
@@ -77,6 +77,7 @@ class ChecklistTests(unittest.TestCase):
                     golden.open_manual_golden(cfg)
                 start.assert_not_called()
                 cfg.golden_preparing_image.unlink()
+                provenance.write_record(provenance.golden_record_path(image), {"arch": cfg.arch})
                 golden.open_manual_golden(cfg)
                 start.assert_called_once()
             with patch.object(golden, "_read_live_session", return_value=(

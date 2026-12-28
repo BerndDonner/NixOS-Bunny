@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import csv
+import json
 import re
 import shutil
 from dataclasses import dataclass
@@ -12,6 +13,7 @@ from .config import AppConfig, REPO_ROOT, SCRIPTS_ROOT
 from .csv_model import CsvDocument, CsvRow, require_fields, validate_identities
 from .private_devices import PrivateDevice, validate_private_devices
 from .selection import select_rows
+from .provenance import identity, require_vm, require_export
 from .windows_acl import validate_windows_rows
 
 
@@ -62,13 +64,13 @@ def _validate_destination(destination: Path) -> None:
 DEPLOYMENT_FILES = (
     "scripts/mct-vm.py",
     "scripts/repo_common.py",
-    "scripts/config/config.toml",
+    "scripts/config/rollout.toml",
     "scripts/tools/zstd.exe",
     "doc/README_rollout.md",
     *(f"scripts/mct_vm/{name}" for name in (
         "__init__.py", "artifacts.py", "assignments.py", "boot.py", "cleanup.py", "cli.py", "config.py",
         "csv_model.py", "golden.py", "images.py", "learning_path.py",
-        "manual_golden.py", "private_devices.py", "reset.py", "rollout.py",
+        "manual_golden.py", "private_devices.py", "provenance.py", "reset.py", "rollout.py",
         "runtime.py", "selection.py", "stage.py", "vm_build.py", "vm_smoke.py",
         "windows_acl.py", "windows_acl.ps1", "windows_security.cs", "windows_task.ps1",
     )),
@@ -177,6 +179,7 @@ def _preflight_school_images(cfg: AppConfig, doc: CsvDocument) -> list[StagedIma
         image = artifacts.compressed(source_dir)
         sidecar = artifacts.checksum(source_dir)
         sha = verify_checksum_sidecar(image, sidecar)
+        require_export(require_vm(cfg, row, arch="amd64"), image, sha)
         staged.append(StagedImage(row.vm, image, sidecar, sha))
     return staged
 
@@ -219,6 +222,7 @@ def _preflight_private_images(cfg: AppConfig, classroom_doc: CsvDocument) -> lis
         )
         arch, image, sidecar = _private_artifact(cfg, device)
         sha = verify_checksum_sidecar(image, sidecar)
+        require_export(require_vm(cfg, student, arch=arch), image, sha)
         result.append(
             PrivateStagedImage(
                 device=device,
@@ -245,25 +249,6 @@ def _prepare_staged_config(config_path: Path) -> None:
             f"Expected exactly one staging_dir setting in staged config, found {count}: {config_path}"
         )
 
-    # The root of the SSD is the Windows school rollout. It must always use the
-    # amd64 lineage even if stage-rollout was invoked while the build config was
-    # temporarily set to arm64.
-    text, count = re.subn(
-        r'(?m)^arch\s*=\s*"(?:amd64|arm64)"\s*$',
-        'arch = "amd64"',
-        text,
-    )
-    if count != 1:
-        raise RuntimeError(
-            f"Expected exactly one workflow arch setting in staged config, found {count}: {config_path}"
-        )
-
-    # On Windows the staged configuration refers to plaintext CSVs. No SOPS
-    # binary or key is needed. The preparation-host config is unchanged.
-    text, count = re.subn(r'(?m)^assignments\s*=\s*"rollout-(bunny|sharky)\.sops\.csv"\s*$',
-                         r'assignments = "rollout-\1.csv"', text)
-    if count != 2:
-        raise RuntimeError("Expected two canonical encrypted assignment paths in staged config")
     config_path.write_text(text, encoding="utf-8")
 
 
@@ -395,6 +380,8 @@ def stage_rollout(cfg: AppConfig) -> int:
     destination = cfg.rollout_staging_dir
     _validate_destination(destination)
     _validate_medium_layout(destination)
+    if (destination / "logs" / "rollout-targets.jsonl").exists():
+        raise ValueError("This medium has recorded rollout attempts. Use a new dedicated staging directory.")
     sources = _deployment_sources()
 
     zstd_source = SCRIPTS_ROOT / "tools" / "zstd.exe"
@@ -439,9 +426,23 @@ def stage_rollout(cfg: AppConfig) -> int:
 
     _copy_deployment_files(destination, sources)
     staged_config = destination / "scripts" / "config"
-    _prepare_staged_config(staged_config / "config.toml")
-    for doc, family in ((classroom_doc, "bunny"), (lockdown_doc, "sharky")):
-        (staged_config / f"rollout-{family}.csv").write_text(doc.text, encoding="utf-8", newline="")
+    _prepare_staged_config(staged_config / "rollout.toml")
+    school_doc = classroom_doc if cfg.mode == "classroom" else lockdown_doc
+    school_rows = {row.vm: row for row in school_doc.active_rows()}
+    (staged_config / "rollout-state.json").write_text(json.dumps({
+        "mode": cfg.mode, "classroom_prefix": cfg.classroom_prefix,
+        "lockdown_prefix": cfg.lockdown_prefix,
+        "windows_domain": cfg.rollout_windows_domain,
+        "windows_root": cfg.rollout_windows_vm_directory,
+        "school_targets": [
+            {"vm": item.vm, "pc": school_rows[item.vm].raw["pcname"].strip(),
+             "user": school_rows[item.vm].raw["windows_user"].strip(), "sha": item.sha256,
+             "student": identity(school_rows[item.vm])}
+            for item in school_images
+        ],
+    }, indent=2) + "\n", encoding="utf-8")
+    family = "bunny" if cfg.mode == "classroom" else "sharky"
+    (staged_config / f"rollout-{family}.csv").write_text(school_doc.text, encoding="utf-8", newline="")
 
     image_dir = destination / "images"
     image_dir.mkdir(parents=True, exist_ok=True)

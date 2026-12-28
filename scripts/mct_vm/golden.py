@@ -14,6 +14,7 @@ from repo_common import assert_git_repo_root, git
 from .artifacts import pair_state
 from .boot import repart_ready_script
 from .config import AppConfig, REPO_ROOT
+from .provenance import golden_record_path, new_golden_record, read_record, write_record
 from .runtime import (
     check_ssh_port_free,
     copy_qcow2,
@@ -324,12 +325,12 @@ def _find_built_qcow2(out_paths: list[Path]) -> Path:
 
 
 def _nix_build_generic_qcow2(
-    cfg: AppConfig, *, flake_ref: str = ".", out_link: Path | None = None
+    cfg: AppConfig, *, flake_ref: str = ".", out_link: Path | None = None, receipt: dict | None = None
 ) -> Path:
     if shutil.which("nix") is None:
         raise FileNotFoundError("Missing required command in PATH: nix")
     target = f"{flake_ref}#packages.{cfg.nix_system}.qcow2"
-    cmd = ["nix", "build", target, "--no-update-lock-file", "--print-out-paths"]
+    cmd = ["nix", "build", target, "--no-update-lock-file", "--json"]
     cmd.extend(["--no-link"] if out_link is None else ["--out-link", str(out_link)])
     print("$ " + shlex.join(cmd))
     proc = subprocess.run(
@@ -340,10 +341,13 @@ def _nix_build_generic_qcow2(
         text=True,
         check=True,
     )
-    out_paths = [Path(line.strip()) for line in (proc.stdout or "").splitlines() if line.strip()]
-    if not out_paths:
-        raise RuntimeError("nix build returned no output path")
-    return _find_built_qcow2(out_paths)
+    results = json.loads(proc.stdout)
+    if len(results) != 1 or len(results[0]["outputs"]) != 1:
+        raise RuntimeError("Expected exactly one Nix image build output")
+    result = results[0]
+    if receipt is not None:
+        receipt.update(drvPath=result["drvPath"], outputs=result["outputs"])
+    return _find_built_qcow2([Path(path) for path in result["outputs"].values()])
 
 
 def build_golden(cfg: AppConfig) -> int:
@@ -387,7 +391,7 @@ def build_golden(cfg: AppConfig) -> int:
         print("Use reset-golden if this work image should be discarded.")
         return 0
 
-    require_clean_published_source(cfg, command="build-golden")
+    revision = require_clean_published_source(cfg, command="build-golden")
 
     print("Build golden image and prepare it for manual work")
     print(f"  work image            : {cfg.golden_building_image}")
@@ -411,7 +415,8 @@ def build_golden(cfg: AppConfig) -> int:
     # Only an automatically prepared pair may enter the manual phase.
     cfg.golden_preparing_image.unlink(missing_ok=True)
     cfg.golden_preparing_vars.unlink(missing_ok=True)
-    built = _nix_build_generic_qcow2(cfg)
+    receipt = {}
+    built = _nix_build_generic_qcow2(cfg, flake_ref=f"git+file://{REPO_ROOT}?rev={revision}", receipt=receipt)
     print(f"Copying Nix QCOW2 {built} -> {cfg.golden_preparing_image}")
     copy_qcow2(built, cfg.golden_preparing_image)
     verify_qcow2_capacity(
@@ -457,6 +462,7 @@ def build_golden(cfg: AppConfig) -> int:
         print("Automatic preparation complete; powering off preparation boot...")
         poweroff_guest(key=cfg.preparation_host_key, qemu=prep_qemu)
 
+        write_record(golden_record_path(cfg.golden_image), new_golden_record(cfg, revision, receipt))
         cfg.golden_preparing_image.replace(cfg.golden_building_image)
         cfg.golden_preparing_vars.replace(cfg.golden_building_vars)
         _clear_session()
@@ -479,6 +485,9 @@ def open_manual_golden(cfg: AppConfig) -> int:
     if any(path.exists() for path in (cfg.golden_preparing_image, cfg.golden_preparing_vars,
                                      cfg.golden_image, cfg.golden_vars)):
         raise RuntimeError("Conflicting Golden phases; resolve before starting manual work.")
+    record = read_record(golden_record_path(cfg.golden_image))
+    if record.get("arch") != cfg.arch:
+        raise ValueError("Manual Golden architecture differs from preparation record")
     session = _read_live_session()
     if session is not None:
         if session[1:] != (cfg.golden_building_image.resolve(), cfg.golden_building_vars.resolve()):
@@ -511,6 +520,7 @@ def finalize_golden(cfg: AppConfig) -> int:
         cfg.golden_finalized_image, cfg.golden_finalized_vars, label="finalized golden"
     )
     if finalized_state == "complete":
+        read_record(golden_record_path(cfg.golden_finalized_image))
         print(f"Finalized golden already exists; skipping: {cfg.golden_finalized_image}")
         print("Use reset-finalized-golden if you intentionally want to finalize the manual golden again.")
         return 0
@@ -525,6 +535,9 @@ def finalize_golden(cfg: AppConfig) -> int:
 
     if any(path.exists() for path in (cfg.golden_preparing_image, cfg.golden_preparing_vars)):
         raise RuntimeError("Automatic preparation is incomplete; run build-golden first.")
+    manual_record = read_record(golden_record_path(cfg.golden_image))
+    if manual_record["arch"] != cfg.arch or manual_record["bootstrap_repo"] != cfg.nixos_bunny_bootstrap_repo:
+        raise ValueError("Golden preparation provenance differs; use the original configuration or a new lineage.")
     if base_state == "missing":
         if building_state != "complete":
             raise FileNotFoundError(
@@ -583,6 +596,11 @@ def finalize_golden(cfg: AppConfig) -> int:
 
         cfg.golden_finalizing_image.replace(cfg.golden_finalized_image)
         cfg.golden_finalizing_vars.replace(cfg.golden_finalized_vars)
+        from uuid import uuid4
+        write_record(golden_record_path(cfg.golden_finalized_image), {
+            **manual_record, "generation": str(uuid4()), "manual_generation": manual_record["generation"],
+            "browser_start_page": cfg.browser_start_page, "optimize_image_size": cfg.optimize_image_size,
+        })
         _clear_session()
         print(f"Golden image finalized successfully: {cfg.golden_finalized_image}")
         print(f"Protected manual source remains unchanged: {cfg.golden_image}")

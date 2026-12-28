@@ -7,7 +7,8 @@ from .artifacts import image_artifacts, pair_state, verify_checksum_sidecar, wri
 from .config import AppConfig
 from .csv_model import CsvRow, read_rollout_csv, require_fields
 from .private_devices import active_build_rows, validate_private_devices
-from .runtime import need_cmd
+from .runtime import need_cmd, check_ssh_port_free
+from .provenance import require_vm, require_export, vm_record_path, write_record
 
 
 def warn(message: str) -> None:
@@ -135,6 +136,7 @@ def build_rollout_images(cfg: AppConfig) -> int:
         warn(f"No VMs selected from {source}")
         return 0
 
+    records = {}
     for row in rows:
         require_fields(row, ["vm"], command="build-rollout-images")
         artifacts = image_artifacts(row.vm)
@@ -151,14 +153,28 @@ def build_rollout_images(cfg: AppConfig) -> int:
             raise FileNotFoundError(
                 f"Missing finished VM for {row.vm}: {qcow2}. Run build-vms first."
             )
+        records[row.vm] = require_vm(cfg, row)
+
 
     if not cfg.run.dry_run:
+        check_ssh_port_free()
         need_cmd("zstd")
         need_cmd("qemu-img")
 
+    def export(row, image, sidecar, build):
+        record = records[row.vm]
+        previous = pair_state(image, sidecar)
+        if previous == "complete":
+            require_export(record, image, verify_checksum_sidecar(image, sidecar))
+        build(cfg, row)
+        if not cfg.run.dry_run:
+            record.setdefault("exports", {})[image.name] = verify_checksum_sidecar(image, sidecar)
+            write_record(vm_record_path(cfg.vm_artifacts_dir, row.vm), record)
+
     # Export every selected VM as VMDK.ZST on its configured architecture.
     for row in rows:
-        _build_vmdk_zst(cfg, row)
+        artifact = image_artifacts(row.vm)
+        export(row, artifact.compressed(cfg.vm_artifacts_dir), artifact.checksum(cfg.vm_artifacts_dir), _build_vmdk_zst)
 
     # Private Linux machines use QCOW2 directly. Build the additional packed
     # QCOW2 only for students whose private-device profile asks for it.
@@ -170,6 +186,7 @@ def build_rollout_images(cfg: AppConfig) -> int:
         }
         for row in rows:
             if row.vm in linux_private_vms:
-                _build_qcow2_zst(cfg, row)
+                artifact = image_artifacts(row.vm)
+                export(row, artifact.compressed_qcow2(cfg.vm_artifacts_dir), artifact.compressed_qcow2_checksum(cfg.vm_artifacts_dir), _build_qcow2_zst)
 
     return 0
