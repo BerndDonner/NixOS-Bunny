@@ -114,7 +114,8 @@ class VMSmokeTests(unittest.TestCase):
         self.assertEqual(calls[1].args[5], "inactive")
         self.assertIn("nixos-rebuild switch", calls[2].args[1])
         self.assertEqual(calls[2].args[2], "/tmp/test-snapshot")
-        self.assertEqual(calls[2].args[3], self.cfg.classroom_prefix + "00-" + self.cfg.arch)
+        self.assertEqual(calls[2].args[3:], (self.cfg.classroom_prefix + "00-" + self.cfg.arch,
+                                           self.cfg.classroom_prefix + "00"))
         self.assertEqual(calls[3].args[3], "2")
         self.assertIn("nix-collect-garbage", calls[4].args[1])
         self.assertEqual(calls[5].args[3], "1")
@@ -129,6 +130,8 @@ class VMSmokeTests(unittest.TestCase):
         self.assertTrue(all(call.kwargs["arch"] == "arm64" for call in self.start.call_args_list))
         self.assertEqual(self.guest.call_args_list[0].args[4], "aarch64")
         self.assertEqual(self.guest.call_args_list[0].kwargs["timeout"], 600)
+        self.assertEqual(self.guest.call_args_list[2].args[3:],
+                         (cfg.classroom_prefix + "00-arm64", cfg.classroom_prefix + "00"))
 
     def test_failure_diagnoses_stops_and_removes_only_test_image(self):
         self.cfg.vm_images_dir.mkdir(parents=True)
@@ -157,6 +160,28 @@ class VMSmokeTests(unittest.TestCase):
 
 
 class VMSmokeShellTests(unittest.TestCase):
+    def test_rebuild_uses_qualified_selector_but_unqualified_hostname(self):
+        # Execute the real guest script with controlled shell functions.
+        # Merely mocking _guest would miss a wrong hostname comparison.
+        stubs = r'''
+current=/nix/store/before
+nixos-rebuild() {
+    test "$*" = "switch --flake path:/tmp/source#$EXPECTED_SELECTOR --no-update-lock-file" || return 1
+    current=/nix/store/after
+}
+readlink() { printf '%s\n' "$current"; }
+nix-env() { printf '1\n2\n'; }
+cat() { test "$1" = /etc/hostname && printf 'bunny00\n'; }
+'''
+        for arch in ("amd64", "arm64"):
+            selector = "bunny00-" + arch
+            script = f"EXPECTED_SELECTOR={selector}\n" + stubs + vm_smoke._REBUILD
+            cmd = ["bash", "-s", "--", "/tmp/source", selector]
+            with self.subTest(arch=arch):
+                subprocess.run([*cmd, "bunny00"], input=script, text=True, check=True)
+                result = subprocess.run([*cmd, selector], input=script, text=True)
+                self.assertNotEqual(result.returncode, 0)
+
     def test_all_remote_shell_scripts_have_valid_syntax(self):
         for script in (vm_smoke._GENERATIONS + vm_smoke._BOOT_CHECK,
                        vm_smoke._REBUILD, vm_smoke._CLEANUP,

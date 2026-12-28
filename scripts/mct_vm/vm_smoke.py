@@ -98,14 +98,15 @@ nix-store -qR "$current" | xargs -r nix-store --check-validity
 _REBUILD = _GENERATIONS + r'''
 set -euo pipefail
 source=$1
-target=$2
+selector=$2
+expected_host=$3
 before=$(readlink -f /run/current-system)
-nixos-rebuild switch --flake "path:$source#$target" --no-update-lock-file
+nixos-rebuild switch --flake "path:$source#$selector" --no-update-lock-file
 current=$(readlink -f /run/current-system)
 test "$current" != "$before"
 test "$(readlink -f /nix/var/nix/profiles/system)" = "$current"
 test "$(generation_count)" -eq 2
-test "$(cat /etc/hostname)" = "$target"
+test "$(cat /etc/hostname)" = "$expected_host"
 '''
 
 _CLEANUP = _GENERATIONS + r'''
@@ -229,7 +230,7 @@ def vm_smoke_test(cfg: AppConfig) -> int:
                 boot("2/4: regular boot without initialization, then nixos-rebuild")
                 check("golden", 1, "inactive")
                 guest_source = _send_snapshot(cfg, archive)
-                _guest(cfg, _REBUILD, guest_source, target + "-" + cfg.arch, timeout=3600)
+                _guest(cfg, _REBUILD, guest_source, target + "-" + cfg.arch, target, timeout=3600)
                 shutdown()
 
                 boot("3/4: generation 2, delete old generations and garbage collect")
