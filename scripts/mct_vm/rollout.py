@@ -25,6 +25,7 @@ from .config import AppConfig, SCRIPTS_ROOT
 from .csv_model import CsvRow, read_rollout_csv
 from .selection import select_rows
 from .stage import validate_staged_medium
+from .provenance import identity
 from .windows_acl import Layout, validate_account, validate_root, validate_windows_rows
 
 # ------------------------
@@ -401,6 +402,7 @@ def deploy_one(
     emergency: bool,
     emergency_manifest: Optional[str],
     logfile: Optional[str],
+    lockdown: bool = False,
 ) -> None:
     validate_account(windows_domain, windows_user)
     layout = Layout(pc, target_dir, vm)
@@ -409,6 +411,7 @@ def deploy_one(
     unc_zst = _win_join(unc_target, filename)
     marker_path = unc_zst + marker_ext
     deployed_marker = Path(unc_zst + ".deployed.sha256")
+    unverified_marker = Path(unc_zst + ".deployed.unverified")
     unc_vmdk = _win_join(unc_target, f"{vm}.vmdk")
     exp = expected_sha.lower()
     if not is_sha256(exp) or filename != f"{vm}.vmdk.zst":
@@ -430,17 +433,24 @@ def deploy_one(
     local_zst = os.path.join(src_dir, filename)
     if not os.path.isfile(local_zst):
         raise FileNotFoundError(f"Local file not found: {local_zst}")
+    current = (state == "ready" and os.path.isfile(unc_zst)
+               and (read_text_file(marker_path) or "").strip() == exp
+               and (read_text_file(str(deployed_marker)) or "").strip() == f"{exp} {sid}")
+    if lockdown and state == "ready":
+        if current and not force and not emergency:
+            log("INFO", f"Exam VM already deployed; preserving disk: {layout.unc_disk}", logfile=logfile)
+            return
+        raise RuntimeError(f"Refusing to overwrite an existing exam VM: {layout.unc_disk}; verify and clean it explicitly.")
     if not emergency:
-        _copy_zstd_tool(pc=pc, tools_dir=tools_dir, unc_tools=unc_tools, retries=retries, dry_run=False, logfile=logfile)
-        if (not force and state == "ready" and os.path.isfile(unc_zst)
-                and (read_text_file(marker_path) or "").strip() == exp
-                and (read_text_file(str(deployed_marker)) or "").strip() == f"{exp} {sid}"):
+        if current and not force:
             log("INFO", f"Up-to-date (published marker and ACLs match): {layout.unc_disk}", logfile=logfile)
             return
+        _copy_zstd_tool(pc=pc, tools_dir=tools_dir, unc_tools=unc_tools, retries=retries, dry_run=False, logfile=logfile)
     layout.prepare_replace(sid)
     # Invalidate publication before any new work. A verified compressed marker
     # alone must never cause an old VM to be treated as successfully deployed.
     deployed_marker.unlink(missing_ok=True)
+    unverified_marker.unlink(missing_ok=True)
 
     # ------------------
     # EMERGENCY
@@ -478,7 +488,9 @@ def deploy_one(
             robocopy_one(tmpdir, unc_target, os.path.basename(local_vmdk), retries=retries, dry_run=dry_run, logfile=logfile)
 
             layout.check_privileged_files()
-            layout.publish(sid)
+            layout.publish(sid, preserve_existing=True) if lockdown else layout.publish(sid)
+
+            write_text_file(str(unverified_marker), f"{exp} {sid}\n", dry_run=False, logfile=logfile)
 
             # 5) Manifest row
             append_emergency_manifest(
@@ -561,7 +573,7 @@ def deploy_one(
         poll_sec=unpack_poll_sec, dry_run=False, logfile=logfile,
     )
     layout.check_privileged_files()
-    layout.publish(sid)
+    layout.publish(sid, preserve_existing=True) if lockdown else layout.publish(sid)
     write_text_file(str(deployed_marker), f"{exp} {sid}\n", dry_run=False, logfile=logfile)
     log("INFO", f"Published {layout.unc_disk} for {sid}", logfile=logfile)
 
@@ -570,13 +582,24 @@ def deploy_one(
 # Config-driven rollout
 # ------------------------
 
-# Technical rollout constants intentionally stay in code. scripts/config/config.toml describes
+# Technical rollout constants intentionally stay in code. scripts/config/{golden,vms,rollout}.toml describes
 # desired behaviour, not retry/poll implementation details.
 _ROBOCOPY_RETRIES = 2
 _PING_TIMEOUT_MS = 800
 _MARKER_EXT = ".sha256"
 _UNPACK_TIMEOUT_SEC = 1800
 _UNPACK_POLL_SEC = 2.0
+
+
+def record_attempt(cfg: AppConfig, *, pc: str, vm: str, user: str, sha: str) -> None:
+    # Persist the actual target before the first remote operation, even if it fails.
+    path = cfg.logs_dir / "rollout-targets.jsonl"
+    if path.is_symlink():
+        raise ValueError(f"Unsafe rollout target journal: {path}")
+    with path.open("a", encoding="utf-8") as f:
+        f.write(json.dumps({"vm": vm, "pc": pc, "user": user.strip(), "sha": sha}) + "\n")
+        f.flush()
+        os.fsync(f.fileno())
 
 
 def rollout_images(cfg: AppConfig) -> int:
@@ -676,6 +699,8 @@ def rollout_images(cfg: AppConfig) -> int:
         validate_windows_rows(rollout_rows, domain=cfg.rollout_windows_domain,
                               root=cfg.rollout_windows_vm_directory,
                               command="rollout", required=True)
+        baked = json.loads((cfg.assignments_file.parent / "rollout-state.json").read_text(encoding="utf-8"))
+        expected = {item["vm"]: item for item in baked["school_targets"]}
         selected: list[tuple[CsvRow, str, str, str]] = []
 
         # Preflight the complete selected rollout before touching any classroom
@@ -699,6 +724,8 @@ def rollout_images(cfg: AppConfig) -> int:
                 local_sidecar,
                 expected_filename=local_image.name,
             )
+            if expected.get(row.vm, {}).get("sha") != sha or expected[row.vm]["student"] != identity(row):
+                raise ValueError(f"Staged image differs from baked provenance: {row.vm}")
             selected.append((row, pc, artifacts.stem, sha))
             log(
                 "INFO",
@@ -715,6 +742,8 @@ def rollout_images(cfg: AppConfig) -> int:
         for row, pc, deploy_vm, sha in selected:
             artifacts = image_artifacts(row.vm)
             try:
+                if not cfg.run.dry_run:
+                    record_attempt(cfg, pc=pc, vm=deploy_vm, user=row.raw["windows_user"], sha=sha)
                 deploy_one(
                     pc=pc,
                     windows_domain=cfg.rollout_windows_domain,
@@ -736,6 +765,7 @@ def rollout_images(cfg: AppConfig) -> int:
                     emergency=cfg.run.rollout_without_verification,
                     emergency_manifest=emergency_manifest,
                     logfile=logfile,
+                    lockdown=cfg.mode == "lockdown",
                 )
             except Exception as exc:
                 failures += 1

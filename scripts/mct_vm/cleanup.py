@@ -3,13 +3,15 @@ from __future__ import annotations
 
 from datetime import datetime
 import sys
+import json
 
 from .assignments import is_encrypted_assignment
 from .config import AppConfig
-from .csv_model import read_rollout_csv
-from .selection import select_rows
+from .csv_model import CsvRow
+from .artifacts import image_artifacts, read_checksum_sidecar, is_sha256
+from .windows_acl import validate_account
 from .stage import validate_staged_medium
-from .windows_acl import Layout, validate_windows_rows
+from .windows_acl import Layout
 
 
 def cleanup_rollout(cfg: AppConfig) -> int:
@@ -21,22 +23,44 @@ def cleanup_rollout(cfg: AppConfig) -> int:
         raise ValueError("Run cleanup-rollout from the original staged Windows SSD")
     if sys.platform != "win32":
         raise RuntimeError("Run cleanup-rollout on the Windows teacher PC")
-    active = read_rollout_csv(cfg.assignments_file, host_prefix=cfg.host_prefix).active_rows()
-    rows = select_rows(active, include=cfg.run.rollout_include, exclude=cfg.run.rollout_exclude)
-    validate_staged_medium(cfg, active, rows)
-    validate_windows_rows(rows, domain=cfg.rollout_windows_domain,
-                          root=cfg.rollout_windows_vm_directory,
-                          command="cleanup-rollout", required=True)
-    if not rows:
-        print("No selected exam VMs; no remote changes.")
+    baked = json.loads((cfg.assignments_file.parent / "rollout-state.json").read_text(encoding="utf-8"))
+    planned = baked["school_targets"]
+    rows = [CsvRow(0, {"vm": item["vm"]}, False) for item in planned]
+    validate_staged_medium(cfg, rows, rows)
+    # The original full stage, not the current pilot filter, defines cleanup.
+    expected = {}
+    for item in planned:
+        vm = item["vm"]
+        artifact = image_artifacts(vm)
+        sha = read_checksum_sidecar(artifact.checksum(cfg.rollout_prepared_images_dir),
+                                    expected_filename=artifact.compressed_name)
+        if vm in expected or sha != item["sha"]:
+            raise ValueError(f"Staged cleanup identity/sidecar differs for {vm}")
+        expected[vm] = sha
+    journal = cfg.logs_dir / "rollout-targets.jsonl"
+    if journal.is_symlink():
+        raise ValueError(f"Unsafe rollout target journal: {journal}")
+    attempts = [json.loads(line) for line in journal.read_text(encoding="utf-8").splitlines()] if journal.exists() else []
+    targets = []
+    seen = set()
+    for item in planned + attempts:
+        vm, pc, user, sha = (item[key] for key in ("vm", "pc", "user", "sha"))
+        if expected.get(vm) != sha or not is_sha256(sha):
+            raise ValueError(f"Unknown/different recorded rollout target for {vm}")
+        validate_account(cfg.rollout_windows_domain, user)
+        key = (pc.casefold(), vm, user.casefold())
+        if key in seen:
+            continue
+        seen.add(key)
+        targets.append((Layout(pc, cfg.rollout_windows_vm_directory, vm), user, vm, sha))
+    if not targets:
+        print("No staged exam VMs; no remote changes.")
         return 0
-    targets = [(Layout(row.raw["pcname"].strip(), cfg.rollout_windows_vm_directory, row.vm),
-                row.raw["windows_user"].strip(), row.raw["full_name"]) for row in rows]
     print("Selected exam deployments:")
-    for layout, user, name in targets:
+    for layout, user, name, sha in targets:
         print(f"  {name} ({user}): {layout.unc_vm} and {layout.unc_staging}")
     if not cfg.run.dry_run:
-        print("WARNING: This permanently deletes the selected exam disks and staging copies.")
+        print("WARNING: This permanently deletes the all staged and recorded exam disks and staging copies.")
         print("Verify every submission on Forgejo, power off all VMs (no suspend), close VMware,")
         print("log off students, and ensure no rollout or other concurrent access.")
         if input("Type DELETE EXAM VMS to confirm: ").strip() != "DELETE EXAM VMS":
@@ -53,12 +77,12 @@ def cleanup_rollout(cfg: AppConfig) -> int:
             print(message)
 
         report(f"{'DRY RUN (read-only remote inspection)' if cfg.run.dry_run else 'DELETE'}: {len(targets)} exam deployment(s)")
-        for layout, user, name in targets:
+        for layout, user, name, sha in targets:
             label = f"{layout.pc}/{layout.vm} ({name}, {user})"
             report(f"BEGIN {label}")
             try:
                 sid = layout.resolve(cfg.rollout_windows_domain, user)
-                details = layout.cleanup(sid, dry_run=cfg.run.dry_run)
+                details = layout.cleanup(sid, expected_sha=sha, dry_run=cfg.run.dry_run)
             except Exception as exc:
                 failures += 1
                 report(f"ERROR {label}: {exc}")

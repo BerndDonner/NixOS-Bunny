@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .csv_model import CsvRow, require_fields
+from .artifacts import is_sha256
 
 HELPER = Path(__file__).with_name('windows_acl.ps1')
 _HOST = re.compile(r'[A-Za-z0-9][A-Za-z0-9-]{0,62}\Z')
@@ -131,10 +132,10 @@ class Layout:
             raise RuntimeError('Expected an individual domain account SID')
         return sid
 
-    def _invoke(self, action: str, sid: str) -> str:
+    def _invoke(self, action: str, sid: str, *args: str) -> str:
         if not _SID.fullmatch(sid):
             raise ValueError('Invalid domain account SID')
-        return _call(action, self.pc, self.root, self.vm, sid)
+        return _call(action, self.pc, self.root, self.vm, sid, *args)
 
     def initialize(self, sid: str) -> None:
         self._invoke('init', sid)
@@ -159,9 +160,11 @@ class Layout:
     def prepare_replace(self, sid: str) -> None:
         self._invoke('check-replace', sid)
 
-    def publish(self, sid: str) -> None:
-        self._invoke('publish', sid)
+    def publish(self, sid: str, *, preserve_existing: bool = False) -> None:
+        self._invoke('publish-new' if preserve_existing else 'publish', sid)
 
-    def cleanup(self, sid: str, *, dry_run: bool) -> str:
+    def cleanup(self, sid: str, *, expected_sha: str, dry_run: bool) -> str:
         """Inspect or remove exactly this VM and its staging artifacts."""
-        return self._invoke('cleanup-check' if dry_run else 'cleanup', sid)
+        if not is_sha256(expected_sha):
+            raise ValueError('Invalid cleanup checksum')
+        return self._invoke('cleanup-check' if dry_run else 'cleanup', sid, expected_sha)

@@ -3,6 +3,7 @@ from dataclasses import replace
 from io import StringIO
 from pathlib import Path
 import sys
+import json
 import tempfile
 import unittest
 from contextlib import redirect_stdout
@@ -13,6 +14,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 from mct_vm import cleanup, config, csv_model, windows_acl
 
 SID = "S-1-5-21-1-2-3-1000"
+SHA = "a" * 64
 CSV = ",".join(csv_model.CANONICAL_FIELDS) + "\n" + (
     "PC1,00,I3A,alice,Alice,alice@example.invalid,Alice.Windows\n"
     "PC2,01,I3A,bob,Bob,bob@example.invalid,Bob.Windows\n"
@@ -32,6 +34,13 @@ class CleanupRolloutTests(unittest.TestCase):
         self.cfg = replace(base, mode="lockdown", arch="amd64", lockdown_prefix="sharky",
                            lockdown_assignments=mapping, logs_dir=self.root / "logs",
                            run=replace(base.run, rollout_include=("I3A",), rollout_exclude=(), dry_run=True))
+        (self.root / "rollout-state.json").write_text(json.dumps({"school_targets": [
+            {"vm": "sharky00", "pc": "PC1", "user": "Alice.Windows", "sha": SHA},
+            {"vm": "sharky01", "pc": "PC2", "user": "Bob.Windows", "sha": SHA},
+        ]}))
+        checksum = patch.object(cleanup, "read_checksum_sidecar", return_value=SHA)
+        checksum.start()
+        self.addCleanup(checksum.stop)
         self.output = StringIO()
         out = redirect_stdout(self.output)
         out.__enter__()
@@ -58,7 +67,7 @@ class CleanupRolloutTests(unittest.TestCase):
         ])
         for layout, user in zip(self.layouts, ("Alice.Windows", "Bob.Windows")):
             layout.resolve.assert_called_once_with(self.cfg.rollout_windows_domain, user)
-            layout.cleanup.assert_called_once_with(SID, dry_run=True)
+            layout.cleanup.assert_called_once_with(SID, expected_sha=SHA, dry_run=True)
             layout.initialize.assert_not_called()
         self.assertEqual(len(list(self.cfg.logs_dir.glob("cleanup-rollout-*.log"))), 1)
         self.assertIn("2 successful, 0 failed", self.output.getvalue())
@@ -83,7 +92,7 @@ class CleanupRolloutTests(unittest.TestCase):
         with patch("builtins.input", return_value="DELETE EXAM VMS"):
             self.assertEqual(cleanup.cleanup_rollout(cfg), 1)
         for layout in self.layouts:
-            layout.cleanup.assert_called_once_with(SID, dry_run=False)
+            layout.cleanup.assert_called_once_with(SID, expected_sha=SHA, dry_run=False)
         audit, = self.cfg.logs_dir.glob("cleanup-rollout-*.log")
         text = audit.read_text()
         self.assertIn("VMware lock", text)
@@ -96,19 +105,30 @@ class CleanupRolloutTests(unittest.TestCase):
             cleanup.cleanup_rollout(self.cfg)
         cleanup.Layout.assert_not_called()
 
-    def test_excluded_rows_and_empty_selection(self):
+    def test_all_staged_rows_even_when_rollout_filter_excludes_them(self):
         cfg = replace(self.cfg, run=replace(self.cfg.run, rollout_exclude=("00", "01")))
         self.assertEqual(cleanup.cleanup_rollout(cfg), 0)
-        cleanup.Layout.assert_not_called()
+        self.assertEqual(cleanup.Layout.call_count, 2)
+
+    def test_cleanup_includes_failed_attempt_on_replacement_pc(self):
+        self.cfg.logs_dir.mkdir()
+        (self.cfg.logs_dir / "rollout-targets.jsonl").write_text(json.dumps(
+            {"vm": "sharky00", "pc": "PC9", "user": "Alice.Windows", "sha": SHA}) + "\n")
+        extra = Mock(pc="PC9", vm="sharky00")
+        extra.resolve.return_value = SID
+        extra.cleanup.return_value = "Already clean"
+        cleanup.Layout.side_effect = self.layouts + [extra]
+        self.assertEqual(cleanup.cleanup_rollout(self.cfg), 0)
+        extra.cleanup.assert_called_once_with(SID, expected_sha=SHA, dry_run=True)
 
     def test_layout_calls_read_only_or_apply_helper(self):
         layout = windows_acl.Layout("PC1", r"C:\MCT_VMS", "sharky00")
         with patch.object(windows_acl, "_call", return_value="OK") as helper:
-            self.assertEqual(layout.cleanup(SID, dry_run=True), "OK")
-            self.assertEqual(layout.cleanup(SID, dry_run=False), "OK")
+            self.assertEqual(layout.cleanup(SID, expected_sha=SHA, dry_run=True), "OK")
+            self.assertEqual(layout.cleanup(SID, expected_sha=SHA, dry_run=False), "OK")
         self.assertEqual(helper.call_args_list, [
-            call("cleanup-check", "PC1", r"C:\MCT_VMS", "sharky00", SID),
-            call("cleanup", "PC1", r"C:\MCT_VMS", "sharky00", SID),
+            call("cleanup-check", "PC1", r"C:\MCT_VMS", "sharky00", SID, SHA),
+            call("cleanup", "PC1", r"C:\MCT_VMS", "sharky00", SID, SHA),
         ])
 
 

@@ -3,7 +3,7 @@
 param([Parameter(Mandatory=$true)][string]$Action,
       [Parameter(Mandatory=$true)][string]$Arg1,
       [Parameter(Mandatory=$true)][string]$Arg2,
-      [string]$VM, [string]$StudentSid)
+      [string]$VM, [string]$StudentSid, [string]$ExpectedSha)
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 $Admin = 'S-1-5-32-544'
@@ -224,7 +224,7 @@ function Cleanup-VM([bool]$apply) {
             Ensure-Directory $work 'admin' $false
             $workExists = $true
             $allowed = @('.vmdk.zst','.vmdk.zst.sha256','.vmdk.zst.deployed.sha256',
-                         '.vmdk.zst.sha256.remote','.vmdk','.vmdk.tmp') | ForEach-Object { $VM+$_ }
+                         '.vmdk.zst.deployed.unverified','.vmdk.zst.sha256.remote','.vmdk','.vmdk.tmp') | ForEach-Object { $VM+$_ }
             foreach ($entry in Get-ChildItem -LiteralPath $work -Force) {
                 if ($entry.Name -eq 'task.pending') { throw "Uncertain SYSTEM task; inspect before cleanup: $($entry.FullName)" }
                 if ($entry.Name -notin $allowed) { throw "Unexpected staging entry: $($entry.FullName)" }
@@ -248,6 +248,17 @@ function Cleanup-VM([bool]$apply) {
     }
     # Use the same ACL, content and exclusive-open checks as replacement.
     Check-Replace -AllowAdminFolder
+    # Match the protected deployment marker, not a mutable student disk hash.
+    if ($ExpectedSha -cnotmatch '^[0-9a-f]{64}$') { throw 'Invalid expected cleanup checksum' }
+    $markers = @($stageFiles | Where-Object { $_ -match '\.deployed\.(sha256|unverified)$' })
+    if ($markers.Count -gt 1) { throw 'Conflicting deployment markers' }
+    if ($markers.Count -eq 1) {
+        if ([IO.File]::ReadAllText($markers[0]).Trim() -cne ($ExpectedSha + ' ' + $StudentSid)) {
+            throw 'Deployment belongs to a different image/account; refusing cleanup'
+        }
+    } elseif ($null -ne (Get-ItemSafe $disk)) {
+        throw 'Published disk has no matching protected deployment marker; refusing cleanup'
+    }
     $finalExists = $null -ne (Get-ItemSafe $final)
     if (-not $finalExists -and -not $workExists -and -not $toolFiles.Count) {
         Write-Output 'Already clean: no VM or staging artifacts'
@@ -334,7 +345,8 @@ try {
     if ($Action -eq 'init') { exit 0 }
     if ($Action -eq 'state') { Write-Output (VM-State); exit 0 }
     if ($Action -eq 'check-replace') { Check-Replace; exit 0 }
-    if ($Action -ne 'publish') { throw "Unknown action: $Action" }
+    if ($Action -notin @('publish','publish-new')) { throw "Unknown action: $Action" }
+    if ($Action -eq 'publish-new' -and (VM-State) -eq 'ready') { throw 'Existing exam VM must be preserved' }
     Check-Replace
     $source = Get-ItemSafe $stagedDisk
     if ($null -eq $source -or $source.PSIsContainer) { throw 'Missing staged disk' }
@@ -346,6 +358,7 @@ try {
     [IO.File]::Move($stagedDisk,$incomingDisk)
     $old = $null
     if ((VM-State) -ne 'missing') {
+        if ($Action -eq 'publish-new' -and (VM-State) -eq 'ready') { throw 'Existing exam VM must be preserved' }
         $old = Join-Path $stage ($VM+'.retired-'+[Guid]::NewGuid().ToString('N'))
         # Revoke access to the directory itself; never recurse into old user data.
         Revoke-VMDirectory

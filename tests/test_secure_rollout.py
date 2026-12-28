@@ -84,6 +84,20 @@ class SecureRolloutTests(unittest.TestCase):
         self.run_deploy()
         self.assertEqual(self.events, [('unpack', self.layout.staging), ('publish', SID)])
 
+    def test_exam_preserves_existing_disk_even_on_force_or_emergency(self):
+        self.archive.write_bytes(b"compressed")
+        self.verified.write_text(SHA)
+        self.published.write_text(f"{SHA} {SID}")
+        self.layout.state.return_value = "ready"
+        self.run_deploy(lockdown=True)
+        for settings in ({"force": True}, {"emergency": True}):
+            with self.assertRaisesRegex(RuntimeError, "Refusing to overwrite"):
+                self.run_deploy(lockdown=True, **settings)
+        self.published.unlink()
+        with self.assertRaisesRegex(RuntimeError, "Refusing to overwrite"):
+            self.run_deploy(lockdown=True)
+        self.assertEqual(self.events, [])
+
     def test_acl_failure_has_no_copy_or_task(self):
         self.layout.initialize.side_effect = RuntimeError('unexpected ACL')
         with self.assertRaisesRegex(RuntimeError, 'unexpected ACL'):
