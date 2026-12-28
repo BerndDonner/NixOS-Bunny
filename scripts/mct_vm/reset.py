@@ -87,6 +87,8 @@ def reset_finalized_golden(cfg: AppConfig) -> int:
     print("Reset finalized golden and all derived VM/rollout artifacts.")
     _remove(
         [
+            cfg.golden_preparing_image,
+            cfg.golden_preparing_vars,
             cfg.golden_finalizing_image,
             cfg.golden_finalizing_vars,
             cfg.golden_finalized_image,
@@ -139,6 +141,8 @@ def reset_golden(cfg: AppConfig) -> int:
 
     _remove(
         [
+            cfg.golden_preparing_image,
+            cfg.golden_preparing_vars,
             cfg.golden_finalizing_image,
             cfg.golden_finalizing_vars,
             cfg.golden_finalized_image,

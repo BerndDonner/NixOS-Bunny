@@ -1,10 +1,11 @@
-"""Display the Golden Image checklist without changing the VM or saving state."""
+"""Display the Golden Image checklist and open/resume its prepared VM."""
 
 import sys
 from pathlib import Path
 from textwrap import wrap
 
 from .config import AppConfig, REPO_ROOT
+from .golden import open_manual_golden
 
 CHECKLIST = REPO_ROOT / "doc/golden-manual-checklist.md"
 
@@ -81,5 +82,6 @@ def manual_golden(cfg: AppConfig) -> int:
     # Windows rollout imports the CLI too; curses is only needed on the build host.
     import curses
 
+    open_manual_golden(cfg)
     curses.wrapper(_show, entries, curses)
     return 0

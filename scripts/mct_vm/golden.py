@@ -381,7 +381,7 @@ def build_golden(cfg: AppConfig) -> int:
         )
     if building_state == "complete":
         print(f"A golden work image already exists: {cfg.golden_building_image}")
-        print("Continue the manual work if needed.")
+        print("Use manual-golden to start or resume manual work.")
         print("Use reset-golden if this work image should be discarded.")
         return 0
 
@@ -406,11 +406,14 @@ def build_golden(cfg: AppConfig) -> int:
         return 0
 
     cfg.vm_images_dir.mkdir(parents=True, exist_ok=True)
+    # Only an automatically prepared pair may enter the manual phase.
+    cfg.golden_preparing_image.unlink(missing_ok=True)
+    cfg.golden_preparing_vars.unlink(missing_ok=True)
     built = _nix_build_generic_qcow2(cfg)
-    print(f"Copying Nix QCOW2 {built} -> {cfg.golden_building_image}")
-    copy_qcow2(built, cfg.golden_building_image)
+    print(f"Copying Nix QCOW2 {built} -> {cfg.golden_preparing_image}")
+    copy_qcow2(built, cfg.golden_preparing_image)
     verify_qcow2_capacity(
-        cfg.golden_building_image,
+        cfg.golden_preparing_image,
         size_gib=cfg.image_disk_size_gib,
     )
 
@@ -419,8 +422,8 @@ def build_golden(cfg: AppConfig) -> int:
     # provisioning was still overlaying files into that same home directory.
     prep_qemu = start_qemu(
         arch=cfg.arch,
-        disk=cfg.golden_building_image,
-        vars_file=cfg.golden_building_vars,
+        disk=cfg.golden_preparing_image,
+        vars_file=cfg.golden_preparing_vars,
         headless=True,
         discard=True,
     )
@@ -443,49 +446,59 @@ def build_golden(cfg: AppConfig) -> int:
             print("No golden overlays configured; overlay skipped.")
 
 
-        if not cfg.golden_building_vars.is_file():
+        if not cfg.golden_preparing_vars.is_file():
             raise FileNotFoundError(
-                f"QEMU did not create the expected UEFI state: {cfg.golden_building_vars}"
+                f"QEMU did not create the expected UEFI state: {cfg.golden_preparing_vars}"
             )
 
         print("Automatic preparation complete; powering off preparation boot...")
         poweroff_guest(key=cfg.preparation_host_key, qemu=prep_qemu)
 
-        print("Starting visible Golden VM for manual work...")
-        manual_qemu = start_qemu(
-            arch=cfg.arch,
-            disk=cfg.golden_building_image,
-            vars_file=cfg.golden_building_vars,
-            headless=False,
-            discard=True,
-            arduino=True,
-        )
-        # Wait for a complete second boot before returning control. There are no
-        # more automatic mutations after this point, so logging in is safe.
-        wait_for_ssh_service(qemu=manual_qemu)
-
-        _write_session(
-            image=cfg.golden_building_image,
-            vars_file=cfg.golden_building_vars,
-            pid=manual_qemu.pid,
-        )
-        print()
-        print("build-golden automatic preparation is complete.")
-        print("The visible VM is now ready for the manual Golden setup; it is safe to log in.")
-        return 0
-    except Exception:
-        qemu = locals().get("manual_qemu", prep_qemu)
-        if cfg.run.keep_failed_vm_running and qemu.poll() is None:
-            print(f"Golden VM left running for diagnosis (pid {qemu.pid}).", file=sys.stderr)
-            _write_session(
-                image=cfg.golden_building_image,
-                vars_file=cfg.golden_building_vars,
-                pid=qemu.pid,
-            )
+        cfg.golden_preparing_image.replace(cfg.golden_building_image)
+        cfg.golden_preparing_vars.replace(cfg.golden_building_vars)
+        _clear_session()
+    except (Exception, KeyboardInterrupt):
+        if cfg.run.keep_failed_vm_running and prep_qemu.poll() is None:
+            _write_session(image=cfg.golden_preparing_image,
+                           vars_file=cfg.golden_preparing_vars, pid=prep_qemu.pid)
+            print(f"Preparation VM left running for diagnosis (pid {prep_qemu.pid}).", file=sys.stderr)
         else:
+            stop_qemu(prep_qemu)
+            _clear_session()
+        raise
+    return open_manual_golden(cfg)
+
+
+def open_manual_golden(cfg: AppConfig) -> int:
+    if _require_no_partial_pair(cfg.golden_building_image, cfg.golden_building_vars,
+                                label="manual work image") != "complete":
+        raise RuntimeError("No automatically prepared Golden work pair. Run build-golden first.")
+    if any(path.exists() for path in (cfg.golden_preparing_image, cfg.golden_preparing_vars,
+                                     cfg.golden_image, cfg.golden_vars)):
+        raise RuntimeError("Conflicting Golden phases; resolve before starting manual work.")
+    session = _read_live_session()
+    if session is not None:
+        if session[1:] != (cfg.golden_building_image.resolve(), cfg.golden_building_vars.resolve()):
+            ensure_no_live_golden_session()
+        print(f"Manual Golden is already running (pid {session[0]}).")
+        return 0
+    if cfg.run.dry_run:
+        print("Dry run: would start manual Golden.")
+        return 0
+    qemu = start_qemu(arch=cfg.arch, disk=cfg.golden_building_image,
+                      vars_file=cfg.golden_building_vars, headless=False,
+                      discard=True, arduino=True)
+    try:
+        _write_session(image=cfg.golden_building_image, vars_file=cfg.golden_building_vars,
+                       pid=qemu.pid)
+        wait_for_ssh_service(qemu=qemu)
+    except (Exception, KeyboardInterrupt):
+        if not cfg.run.keep_failed_vm_running or qemu.poll() is not None:
             stop_qemu(qemu)
             _clear_session()
         raise
+    print("The visible Golden VM is ready for manual setup.")
+    return 0
 
 
 def finalize_golden(cfg: AppConfig) -> int:
@@ -507,6 +520,8 @@ def finalize_golden(cfg: AppConfig) -> int:
         cfg.golden_building_image, cfg.golden_building_vars, label="building golden"
     )
 
+    if any(path.exists() for path in (cfg.golden_preparing_image, cfg.golden_preparing_vars)):
+        raise RuntimeError("Automatic preparation is incomplete; run build-golden first.")
     if base_state == "missing":
         if building_state != "complete":
             raise FileNotFoundError(

@@ -11,7 +11,9 @@ from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
-from mct_vm import cli, manual_golden
+from mct_vm import cli, golden, manual_golden
+from mct_vm.config import load_config
+from dataclasses import replace
 
 
 class ChecklistTests(unittest.TestCase):
@@ -58,6 +60,30 @@ class ChecklistTests(unittest.TestCase):
         entries = [(True, "First task"), (True, "A very long second task that wraps")]
         manual_golden._show(screen, entries, curses)
         self.assertTrue(any("[x] A very long" in call.args[2] for call in screen.addnstr.call_args_list))
+
+    def test_reopen_only_prepared_pair(self):
+        with tempfile.TemporaryDirectory() as directory:
+            image = Path(directory) / "golden.qcow2"
+            cfg = replace(load_config(), golden_image=image, golden_vars=image.with_suffix(".OVMF_VARS.fd"))
+            with patch.object(golden, "_read_live_session", return_value=None), \
+                 patch.object(golden, "start_qemu") as start, \
+                 patch.object(golden, "_write_session"), patch.object(golden, "wait_for_ssh_service"):
+                with self.assertRaises(RuntimeError):
+                    golden.open_manual_golden(cfg)
+                cfg.golden_building_image.touch()
+                cfg.golden_building_vars.touch()
+                cfg.golden_preparing_image.touch()
+                with self.assertRaises(RuntimeError):
+                    golden.open_manual_golden(cfg)
+                start.assert_not_called()
+                cfg.golden_preparing_image.unlink()
+                golden.open_manual_golden(cfg)
+                start.assert_called_once()
+            with patch.object(golden, "_read_live_session", return_value=(
+                    123, cfg.golden_building_image, cfg.golden_building_vars)), \
+                 patch.object(golden, "start_qemu") as start:
+                golden.open_manual_golden(cfg)
+                start.assert_not_called()
 
     def test_dry_run_and_noninteractive(self):
         cfg = SimpleNamespace(run=SimpleNamespace(dry_run=True))

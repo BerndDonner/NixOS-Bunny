@@ -127,6 +127,14 @@ class AppConfig:
         return "x86_64-linux" if self.arch == "amd64" else "aarch64-linux"
 
     @property
+    def golden_preparing_image(self) -> Path:
+        return self.golden_image.with_name(f"{self.golden_image.stem}.preparing.qcow2")
+
+    @property
+    def golden_preparing_vars(self) -> Path:
+        return self._vars_for(self.golden_preparing_image)
+
+    @property
     def golden_building_image(self) -> Path:
         return self.golden_image.with_name(f"{self.golden_image.stem}.building.qcow2")
 
