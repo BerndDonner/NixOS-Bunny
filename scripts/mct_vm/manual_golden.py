@@ -4,7 +4,7 @@ import sys
 from pathlib import Path
 from textwrap import wrap
 
-from .config import AppConfig, REPO_ROOT
+from .config import GoldenConfig, REPO_ROOT
 from .golden import open_manual_golden
 
 CHECKLIST = REPO_ROOT / "doc/golden-manual-checklist.md"
@@ -72,7 +72,7 @@ def _show(screen, entries, curses) -> None:
                 checked.add(index)
 
 
-def manual_golden(cfg: AppConfig) -> int:
+def manual_golden(cfg: GoldenConfig) -> int:
     entries = read_checklist(CHECKLIST)
     if cfg.run.dry_run:
         print(f"Dry run: would display {CHECKLIST}")

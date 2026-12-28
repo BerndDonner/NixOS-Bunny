@@ -72,14 +72,14 @@ class AssignmentTests(unittest.TestCase):
                 validate.assert_not_called()
 
     def test_staged_config_references_only_plaintext(self):
+        from mct_vm.config import load_stage
         with tempfile.TemporaryDirectory() as temp:
-            file = Path(temp) / 'rollout.toml'
-            source = Path(__file__).resolve().parents[1] / 'scripts/config/rollout.toml'
-            file.write_bytes(source.read_bytes())
-            stage._prepare_staged_config(file)
-            self.assertIn('staging_dir = ""', file.read_text())
-            self.assertNotIn("assignments =", file.read_text())
-            self.assertNotIn('.sops.csv"', file.read_text())
+            path = Path(temp) / "rollout.toml"
+            stage._write_staged_config(path, load_stage())
+            text = path.read_text()
+            for field in ("staging_dir", "sources", "assignments", ".sops.csv"):
+                self.assertNotIn(field, text)
+            self.assertIn("rollout_include", text)
 
 
 

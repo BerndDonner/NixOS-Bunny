@@ -9,11 +9,10 @@ from datetime import datetime
 from pathlib import Path
 
 from .artifacts import image_artifacts, verify_checksum_sidecar
-from .config import AppConfig, REPO_ROOT, SCRIPTS_ROOT
-from .csv_model import CsvDocument, CsvRow, require_fields, validate_identities
-from .private_devices import PrivateDevice, validate_private_devices
-from .selection import select_rows
-from .provenance import identity, require_vm, require_export
+from .config import StageConfig, RolloutConfig, REPO_ROOT, SCRIPTS_ROOT, ROLLOUT_RUN_FIELDS
+from .csv_model import CsvRow, read_rollout_csv
+from .private_devices import PrivateDevice, PROFILE_SPECS
+from .provenance import identity, require_vm, require_export, read_record, write_record
 from .windows_acl import validate_windows_rows
 
 
@@ -64,7 +63,6 @@ def _validate_destination(destination: Path) -> None:
 DEPLOYMENT_FILES = (
     "scripts/mct-vm.py",
     "scripts/repo_common.py",
-    "scripts/config/rollout.toml",
     "scripts/tools/zstd.exe",
     "doc/README_rollout.md",
     *(f"scripts/mct_vm/{name}" for name in (
@@ -76,7 +74,6 @@ DEPLOYMENT_FILES = (
     )),
 )
 _STAGED_DIRS = {"scripts", "doc", "images", "private", "logs"}
-_STAMP = "ROLLOUT-STAGED.txt"
 _IMAGE_NAME = re.compile(r"[a-z][a-z0-9-]*[0-9]{2}\.vmdk\.zst(?:\.sha256)?")
 
 
@@ -85,8 +82,7 @@ def _validate_medium_layout(destination: Path) -> None:
         return
     for entry in destination.iterdir():
         if entry.is_symlink() or not (
-            (entry.name in _STAGED_DIRS and entry.is_dir())
-            or (entry.name == _STAMP and entry.is_file())
+            entry.name in _STAGED_DIRS and entry.is_dir()
         ):
             raise ValueError(f"Unexpected staging entry: {entry}. Use a clean dedicated staging directory.")
     image_dir = destination / "images"
@@ -119,30 +115,15 @@ def _copy_deployment_files(destination: Path, sources: list[tuple[Path, Path]]) 
         shutil.copy2(source, target)
 
 
-def validate_staged_medium(cfg: AppConfig, active_rows: list[CsvRow], rollout_rows: list[CsvRow]) -> None:
-    """Require a completed stage containing the entire requested rollout."""
-    stamp = REPO_ROOT / _STAMP
-    hint = "Run stage-rollout again on the preparation host."
-    if not stamp.is_file() or stamp.is_symlink():
-        raise ValueError(f"Missing rollout completion marker: {stamp}. {hint}")
-    lines = stamp.read_text(encoding="utf-8").splitlines()
-    if not lines or lines[0] != "NixOS-Bunny rollout medium":
-        raise ValueError(f"Invalid rollout completion marker: {stamp}. {hint}")
-    fields = {}
-    for line in lines[1:]:
-        if not line:
-            continue
-        key, sep, value = line.partition("=")
-        if not sep or not key or key in fields:
-            raise ValueError(f"Invalid rollout completion marker: {stamp}. {hint}")
-        fields[key] = value
-    names = fields.get("school_vms", "").split(",")
+def validate_staged_medium(cfg: RolloutConfig, active_rows: list[CsvRow], rollout_rows: list[CsvRow]) -> None:
+    """The atomically published SSD manifest is the only completion record."""
+    names = [item["vm"] for item in cfg.baked["school_targets"]]
     staged_vms = set(names)
     active_vms = {row.vm for row in active_rows}
-    expected = {"mode": cfg.mode, "school_arch": "amd64", "school_images": str(len(names))}
-    if (not all(names) or len(names) != len(staged_vms) or not staged_vms <= active_vms
-            or any(fields.get(key) != value for key, value in expected.items())):
-        raise ValueError(f"Invalid staged school VM set in completion marker: {stamp}. {hint}")
+    hint = "Run stage-rollout again on the preparation host."
+    if (not names or len(names) != len(staged_vms) or not staged_vms <= active_vms
+            or any(not re.fullmatch(re.escape(cfg.host_prefix) + r"[0-9]{2}", vm) for vm in names)):
+        raise ValueError(f"Invalid staged school VM set. {hint}")
     image_dir = cfg.rollout_prepared_images_dir
     if not image_dir.is_dir() or image_dir.is_symlink():
         raise ValueError(f"Expected the staged school image directory: {image_dir}. {hint}")
@@ -159,97 +140,84 @@ def validate_staged_medium(cfg: AppConfig, active_rows: list[CsvRow], rollout_ro
         raise ValueError(f"Selected rollout VMs not staged: {', '.join(sorted(missing))}. {hint}")
 
 
-def selected_stage_rows(cfg: AppConfig, rows: list[CsvRow]) -> list[CsvRow]:
-    # The school medium is always amd64; build architecture does not narrow it.
-    return select_rows(rows, include=cfg.run.vms_include, exclude=cfg.run.vms_exclude)
+def _export_sources(cfg: StageConfig) -> dict[str, tuple[Path, dict]]:
+    sources = {}
+    for path in cfg.sources:
+        if not path.is_file():
+            raise FileNotFoundError(f"Missing export manifest: {path}. Run build-rollout-images first.")
+        manifest = read_record(path)
+        arch, mode = manifest["arch"], manifest["mode"]
+        if (arch not in ("amd64", "arm64") or arch in sources
+                or mode not in ("classroom", "lockdown")
+                or path.name != f"{mode}.rollout.json"
+                or path.parent.parent.name != arch
+                or not re.fullmatch(r"[a-z][a-z0-9-]{0,60}", manifest["host_prefix"])):
+            raise ValueError(f"Invalid or duplicate export source: {path}")
+        sources[arch] = (path.parent, manifest)
+    if "amd64" not in sources:
+        raise ValueError("School staging requires an AMD64 export manifest")
+    school = sources["amd64"][1]
+    for _, manifest in sources.values():
+        if any(manifest[key] != school[key] for key in ("mode", "host_prefix", "assignments")):
+            raise ValueError("Selected export manifests have different deployment identities")
+    return sources
 
 
-def _preflight_school_images(cfg: AppConfig, doc: CsvDocument) -> list[StagedImage]:
-    rows = selected_stage_rows(cfg, doc.active_rows())
-    if not rows:
-        raise ValueError(f"No school VMs selected for staging in {cfg.assignments_file}")
-
-    validate_windows_rows(rows, domain=cfg.rollout_windows_domain,
-                          root=cfg.rollout_windows_vm_directory,
+def _preflight_images(cfg: StageConfig):
+    sources = _export_sources(cfg)
+    _, school = sources["amd64"]
+    doc = read_rollout_csv(Path(school["assignments"]), host_prefix=school["host_prefix"])
+    active = {row.vm: row for row in doc.active_rows()}
+    if not school["images"] or not school["images"].keys() <= active.keys():
+        raise ValueError("The exported VM selection no longer matches the active assignments")
+    rows = [active[vm] for vm in school["images"]]
+    validate_windows_rows(rows, domain=cfg.rollout_windows_domain, root=cfg.rollout_windows_vm_directory,
                           command="stage-rollout", required=True)
-    source_dir = cfg.rollout_staging_source_dir
-    staged: list[StagedImage] = []
-    for row in rows:
-        artifacts = image_artifacts(row.vm)
-        image = artifacts.compressed(source_dir)
-        sidecar = artifacts.checksum(source_dir)
-        sha = verify_checksum_sidecar(image, sidecar)
-        require_export(require_vm(cfg, row, arch="amd64"), image, sha)
-        staged.append(StagedImage(row.vm, image, sidecar, sha))
-    return staged
+
+    # Reuse only identities verified in this preflight; every destination
+    # (including a private duplicate) is independently checked after copying.
+    verified = {}
+    def get(row: CsvRow, arch: str, fmt: str):
+        if arch not in sources:
+            raise ValueError(f"Missing {arch} export manifest for {row.vm}")
+        directory, manifest = sources[arch]
+        artifact = image_artifacts(row.vm)
+        image, sidecar = ((artifact.compressed(directory), artifact.checksum(directory)) if fmt == "vmdk"
+                          else (artifact.compressed_qcow2(directory), artifact.compressed_qcow2_checksum(directory)))
+        if image not in verified:
+            record = require_vm(directory, row, arch=arch, mode=school["mode"])
+            if record["inputs"]["golden_generation"] != manifest["golden_generation"]:
+                raise ValueError(f"Export generation differs for {row.vm}")
+            sha = verify_checksum_sidecar(image, sidecar)
+            require_export(record, image, sha)
+            if manifest["images"].get(row.vm, {}).get(image.name) != sha:
+                raise ValueError(f"Export differs from selected manifest: {image}")
+            verified[image] = sha
+        return image, sidecar, verified[image]
+
+    staged = [StagedImage(row.vm, *get(row, "amd64", "vmdk")) for row in rows]
+    private = []
+    seen = set()
+    for item in school["private"]:
+        vm, profile = item["vm"], item["profile"]
+        if school["mode"] != "classroom" or vm not in school["images"] or (vm, profile) in seen:
+            raise ValueError("Invalid baked private device selection")
+        seen.add((vm, profile))
+        arch, fmt = PROFILE_SPECS[profile]
+        if arch not in sources or item not in sources[arch][1]["private"]:
+            raise ValueError(f"Missing matching exported private profile: {vm}/{profile}")
+        private.append(PrivateStagedImage(PrivateDevice(0, vm, profile, arch, fmt), active[vm], arch,
+                                          *get(active[vm], arch, fmt)))
+    return school, doc, staged, private
 
 
-def _private_artifact(cfg: AppConfig, device: PrivateDevice) -> tuple[str, Path, Path]:
-    artifacts = image_artifacts(device.vm)
-    source_dir = cfg.vm_artifacts_dir_for(device.arch)
-    if device.artifact_format == "vmdk":
-        return (
-            device.arch,
-            artifacts.compressed(source_dir),
-            artifacts.checksum(source_dir),
-        )
-    if device.artifact_format == "qcow2":
-        return (
-            device.arch,
-            artifacts.compressed_qcow2(source_dir),
-            artifacts.compressed_qcow2_checksum(source_dir),
-        )
-    raise AssertionError(device.artifact_format)
-
-
-def _preflight_private_images(cfg: AppConfig, classroom_doc: CsvDocument) -> list[PrivateStagedImage]:
-    if cfg.mode != "classroom":
-        return []
-
-    devices = validate_private_devices(cfg, classroom_doc)
-    classroom = selected_stage_rows(cfg, classroom_doc.active_rows())
-    rows_by_vm = {row.vm: row for row in classroom}
-
-    result: list[PrivateStagedImage] = []
-    for device in devices:
-        if device.vm not in rows_by_vm:
-            continue
-        student = rows_by_vm[device.vm]
-        require_fields(
-            student,
-            ["vm", "course", "forgejo", "full_name"],
-            command="stage-rollout private",
-        )
-        arch, image, sidecar = _private_artifact(cfg, device)
-        sha = verify_checksum_sidecar(image, sidecar)
-        require_export(require_vm(cfg, student, arch=arch), image, sha)
-        result.append(
-            PrivateStagedImage(
-                device=device,
-                student=student,
-                arch=arch,
-                image=image,
-                sidecar=sidecar,
-                sha256=sha,
-            )
-        )
-    return result
-
-
-def _prepare_staged_config(config_path: Path) -> None:
-    text = config_path.read_text(encoding="utf-8")
-
-    text, count = re.subn(
-        r'(?m)^staging_dir\s*=.*$',
-        'staging_dir = ""',
-        text,
-    )
-    if count != 1:
-        raise RuntimeError(
-            f"Expected exactly one staging_dir setting in staged config, found {count}: {config_path}"
-        )
-
-    config_path.write_text(text, encoding="utf-8")
+def _write_staged_config(path: Path, cfg: StageConfig) -> None:
+    windows = {"windows_vm_directory": cfg.rollout_windows_vm_directory,
+               "windows_domain": cfg.rollout_windows_domain}
+    controls = {key: getattr(cfg.run, key) for key in ROLLOUT_RUN_FIELDS}
+    path.write_text("[rollout]\n" + "".join(f"{key} = {json.dumps(value, ensure_ascii=False)}\n" for key, value in windows.items())
+                    + "\n[run]\n" + "".join(f"{key} = {json.dumps(value, ensure_ascii=False)}\n" for key, value in controls.items()),
+                    encoding="utf-8")
 
 
 def _safe_student_dir(row: CsvRow) -> str:
@@ -391,12 +359,7 @@ def _check_free_space(destination: Path, school: list[StagedImage],
     print(f"SSD space preflight: {required:,} bytes required, {free:,} bytes available")
 
 
-def stage_rollout(cfg: AppConfig) -> int:
-    if cfg.rollout_staging_dir is None:
-        raise ValueError(
-            "[rollout].staging_dir is empty. Set it to a dedicated directory on the mounted rollout SSD."
-        )
-
+def stage_rollout(cfg: StageConfig) -> int:
     destination = cfg.rollout_staging_dir
     _validate_destination(destination)
     _validate_medium_layout(destination)
@@ -412,16 +375,11 @@ def stage_rollout(cfg: AppConfig) -> int:
         )
 
     print("Preflight: verifying selected school deployment images and sidecar checksums...")
-    classroom_doc, lockdown_doc = validate_identities(cfg)
-    school_images = _preflight_school_images(cfg, classroom_doc if cfg.mode == "classroom" else lockdown_doc)
+    school, school_doc, school_images, private_images = _preflight_images(cfg)
     print(f"School preflight OK: {len(school_images)} image(s)")
+    print(f"Private preflight OK: {len(private_images)} device profile(s)")
 
-    private_images = _preflight_private_images(cfg, classroom_doc)
-    if cfg.mode == "classroom":
-        print(f"Private preflight OK: {len(private_images)} device profile(s)")
-
-    _check_free_space(destination, school_images, private_images, sources,
-                      len(classroom_doc.text.encode("utf-8")) + len(lockdown_doc.text.encode("utf-8")))
+    _check_free_space(destination, school_images, private_images, sources, len(school_doc.text.encode("utf-8")))
     print(f"Rollout staging destination: {destination}")
     print(
         "SSD staging selection: " + ", ".join(item.vm for item in school_images)
@@ -443,27 +401,16 @@ def stage_rollout(cfg: AppConfig) -> int:
         return 0
 
     destination.mkdir(parents=True, exist_ok=True)
-    stamp = destination / _STAMP
-    stamp.unlink(missing_ok=True)
-
-    _copy_deployment_files(destination, sources)
     staged_config = destination / "scripts" / "config"
-    _prepare_staged_config(staged_config / "rollout.toml")
-    school_doc = classroom_doc if cfg.mode == "classroom" else lockdown_doc
+    state_path = staged_config / "rollout-state.json"
+    if staged_config.is_symlink():
+        raise ValueError(f"Unsafe staged configuration directory: {staged_config}")
+    state_path.unlink(missing_ok=True)
+    _copy_deployment_files(destination, sources)
+    staged_config.mkdir(parents=True, exist_ok=True)
+    _write_staged_config(staged_config / "rollout.toml", cfg)
     school_rows = {row.vm: row for row in school_doc.active_rows()}
-    (staged_config / "rollout-state.json").write_text(json.dumps({
-        "mode": cfg.mode, "classroom_prefix": cfg.classroom_prefix,
-        "lockdown_prefix": cfg.lockdown_prefix,
-        "windows_domain": cfg.rollout_windows_domain,
-        "windows_root": cfg.rollout_windows_vm_directory,
-        "school_targets": [
-            {"vm": item.vm, "pc": school_rows[item.vm].raw["pcname"].strip(),
-             "user": school_rows[item.vm].raw["windows_user"].strip(), "sha": item.sha256,
-             "student": identity(school_rows[item.vm])}
-            for item in school_images
-        ],
-    }, indent=2) + "\n", encoding="utf-8")
-    family = "bunny" if cfg.mode == "classroom" else "sharky"
+    family = "bunny" if school["mode"] == "classroom" else "sharky"
     (staged_config / f"rollout-{family}.csv").write_text(school_doc.text, encoding="utf-8", newline="")
 
     image_dir = destination / "images"
@@ -479,29 +426,25 @@ def stage_rollout(cfg: AppConfig) -> int:
         print(f"[school {index}/{len(school_images)}] Copy {item.image.name}")
         _copy_verified_image(item.image, item.sidecar, image_dir, item.sha256)
 
-    if cfg.mode == "classroom":
+    if school["mode"] == "classroom":
         _write_private_area(destination, private_images)
     else:
         private_root = destination / "private"
         if private_root.exists():
             shutil.rmtree(private_root)
 
-    stamp.write_text(
-        "\n".join(
-            [
-                "NixOS-Bunny rollout medium",
-                f"staged={datetime.now().isoformat(timespec='seconds')}",
-                f"mode={cfg.mode}",
-                "school_arch=amd64",
-                f"school_images={len(school_images)}",
-                "school_vms=" + ",".join(sorted(item.vm for item in school_images)),
-                f"private_profiles={len(private_images)}",
-                "run=python scripts\\mct-vm.py rollout",
-                "",
-            ]
-        ),
-        encoding="utf-8",
-    )
+    # Commit the staged medium only after every file and destination checksum.
+    write_record(state_path, {
+        "mode": school["mode"], "host_prefix": school["host_prefix"],
+        "staged": datetime.now().isoformat(timespec="seconds"),
+        "windows_domain": cfg.rollout_windows_domain, "windows_root": cfg.rollout_windows_vm_directory,
+        "school_targets": [
+            {"vm": item.vm, "pc": school_rows[item.vm].raw["pcname"].strip(),
+             "user": school_rows[item.vm].raw["windows_user"].strip(), "sha": item.sha256,
+             "student": identity(school_rows[item.vm])}
+            for item in school_images
+        ],
+    })
 
     print(f"Rollout SSD staged and verified: {destination}")
     print(r"Windows command: python scripts\mct-vm.py rollout")

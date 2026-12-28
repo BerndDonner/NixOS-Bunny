@@ -93,10 +93,10 @@ class SharedValidationTests(unittest.TestCase):
         for name, heading in headings.items():
             (self.root / name).write_text(heading)
         fixture = self.root / "vms.toml"
-        self.assertEqual(config.load_config(fixture).run, defaults)
+        self.assertEqual(config.load_vms(fixture.parent).run, defaults)
         self.assertEqual(defaults.non_default_items(), [])
         fixture.write_text(headings["vms.toml"] + 'vms_include = [" I3A "]\ndry_run = true\n')
-        self.assertEqual(config.load_config(fixture).run.non_default_items(),
+        self.assertEqual(config.load_vms(fixture.parent).run.non_default_items(),
                          [("vms_include", ("I3A",)), ("dry_run", True)])
         for field in fields(defaults):
             name = "rollout.toml" if field.name.startswith("rollout_") or field.name in (
@@ -104,11 +104,34 @@ class SharedValidationTests(unittest.TestCase):
             invalid = '"true"' if isinstance(field.default, bool) else '[" "]'
             (self.root / name).write_text(headings[name] + f"{field.name} = {invalid}\n")
             with self.subTest(field=field.name), self.assertRaisesRegex(ValueError, field.name):
-                config.load_config(fixture)
+                (config.load_stage if name == "rollout.toml" else config.load_vms)(fixture.parent)
             (self.root / name).write_text(headings[name])
         fixture.write_text(headings["vms.toml"] + "unknown = true\n")
         with self.assertRaisesRegex(ValueError, "unknown key"):
-            config.load_config(fixture)
+            config.load_vms(fixture.parent)
+
+    def test_phase_config_files_are_independent(self):
+        for name, load in (("golden.toml", config.load_golden), ("vms.toml", config.load_vms),
+                           ("rollout.toml", config.load_stage)):
+            with self.subTest(name=name):
+                (self.root / name).write_bytes((config.CONFIG_DIR / name).read_bytes())
+                cfg = load(self.root)
+                (self.root / name).unlink()
+                self.assertIsNotNone(cfg)
+        # Golden and VM configs do not expose upper-stage settings.
+        self.assertFalse(hasattr(config.load_golden(), "mode"))
+        self.assertFalse(hasattr(config.load_vms(), "rollout_staging_dir"))
+
+    def test_new_compressed_output_scans_once(self):
+        source, building, final = self.root / "source", self.root / "temp", self.root / "disk.zst"
+        source.write_bytes(b"synthetic disk")
+        def compress(args, **kw):
+            building.write_bytes(b"compressed")
+        with patch.object(images.subprocess, "run", side_effect=compress), \
+             patch.object(artifacts, "sha256_file", wraps=artifacts.sha256_file) as digest:
+            sha = images._publish_zstd(source=source, building=building, final=final, label="test")
+            self.assertEqual(digest.call_count, 1)
+        self.assertEqual(artifacts.verify_checksum_sidecar(final, Path(str(final) + ".sha256")), sha)
 
     def test_git_root_requires_independent_checkout(self):
         subprocess.run(["git", "init", "-q", str(self.root)], check=True)

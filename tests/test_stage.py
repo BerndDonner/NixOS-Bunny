@@ -1,3 +1,4 @@
+"""Synthetic real filesystem exports, staged media and rollout preflights."""
 import subprocess
 import json
 from dataclasses import replace
@@ -10,241 +11,215 @@ from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
-from mct_vm import stage, csv_model, rollout, config, artifacts, provenance
+from mct_vm import stage, csv_model, rollout, config, artifacts, provenance, images
+
+CSV = ",".join(csv_model.CANONICAL_FIELDS) + "\n" + (
+    "PC1,00,I3A,alice,Alice,alice@example.invalid,Alice.Windows\n"
+    "PC2,01,I3A,bob,Bob,bob@example.invalid,Bob.Windows\n"
+    "PC3,02,E3A,carol,Carol,carol@example.invalid,Carol.Windows\n")
 
 
 class StageTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+
     def test_allowlist_is_self_contained_and_does_not_copy_local_files(self):
-        with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
-            source = root / "source"
-            destination = root / "ssd"
-            for name in stage.DEPLOYMENT_FILES:
-                path = source / name
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_bytes((ROOT / name).read_bytes())
-            for name in ("trash/private.csv", "scripts/mct_vm/local.py",
-                         "scripts/config/rollout-bunny.csv.sops", "scripts/config/rollout-bunny.sops.csv"):
-                path = source / name
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text("must not be copied")
-            stale = destination / "scripts/mct_vm/obsolete.py"
-            stale.parent.mkdir(parents=True)
-            stale.touch()
-            with patch.object(stage, "REPO_ROOT", source):
-                stage._copy_deployment_files(destination, stage._deployment_sources())
-            self.assertEqual({p.relative_to(destination).as_posix() for p in destination.rglob("*") if p.is_file()},
-                             set(stage.DEPLOYMENT_FILES))
-            result = subprocess.run([sys.executable, str(destination / "scripts/mct-vm.py"), "--help"],
-                                    cwd=destination, capture_output=True, text=True)
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertIn("stage-rollout", result.stdout)
-            (destination / "scripts/config/rollout-state.json").write_text(
-                json.dumps({"mode":"classroom","classroom_prefix":"bunny","lockdown_prefix":"sharky",
-                            "windows_domain":"GBS","windows_root":r"C:\MCT_VMS"}))
-            # The copied package derives its own image source, independent of cwd.
-            result = subprocess.run(
-                [sys.executable, "-c", "import sys; from pathlib import Path; "
-                 "sys.path.insert(0, sys.argv[1]); from mct_vm.config import load_config; "
-                 "print(load_config(phase=\"staged\").rollout_prepared_images_dir)", str(destination / "scripts")],
-                cwd=root, capture_output=True, text=True,
-            )
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(Path(result.stdout.strip()), destination / "images")
+        source, destination = self.root / "source", self.root / "ssd"
+        for name in stage.DEPLOYMENT_FILES:
+            path = source / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes((ROOT / name).read_bytes())
+        for name in ("trash/private.csv", "scripts/mct_vm/local.py",
+                     "scripts/config/rollout-bunny.csv.sops", "scripts/config/rollout-bunny.sops.csv"):
+            path = source / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("must not be copied")
+        stale = destination / "scripts/mct_vm/obsolete.py"
+        stale.parent.mkdir(parents=True)
+        stale.touch()
+        with patch.object(stage, "REPO_ROOT", source):
+            stage._copy_deployment_files(destination, stage._deployment_sources())
+        self.assertEqual({p.relative_to(destination).as_posix() for p in destination.rglob("*") if p.is_file()},
+                         set(stage.DEPLOYMENT_FILES))
+        result = subprocess.run([sys.executable, str(destination / "scripts/mct-vm.py"), "--help"],
+                                cwd=destination, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("stage-rollout", result.stdout)
+        (destination / "scripts/config").mkdir(parents=True)
+        stage._write_staged_config(destination / "scripts/config/rollout.toml", config.load_stage())
+        (destination / "scripts/config/rollout-state.json").write_text(json.dumps(
+            {"mode":"classroom","host_prefix":"bunny","windows_domain":"GBS","windows_root":r"C:\MCT_VMS"}))
+        result = subprocess.run(
+            [sys.executable, "-c", "import sys; sys.path.insert(0, sys.argv[1]); "
+             "from mct_vm.config import load_staged; print(load_staged().rollout_prepared_images_dir)",
+             str(destination / "scripts")], cwd=self.root, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(Path(result.stdout.strip()), destination / "images")
 
     def test_unknown_existing_entries_are_rejected_without_deletion(self):
-        with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
-            unknown = root / "trash"
-            unknown.mkdir()
-            with self.assertRaisesRegex(ValueError, "Unexpected staging entry"):
-                stage._validate_medium_layout(root)
-            self.assertTrue(unknown.is_dir())
-            unknown.rmdir()
-            images = root / "images"
-            images.mkdir()
-            (images / "sharky00.vmdk.zst").touch()
-            stage._validate_medium_layout(root)
-            for name in ("notes.txt", "sharky00-lockdown.vmdk.zst", "bunny00.qcow2.zst"):
-                with self.subTest(name=name):
-                    unknown = images / name
-                    unknown.touch()
-                    with self.assertRaisesRegex(ValueError, "Unexpected image entry"):
-                        stage._validate_medium_layout(root)
-                    self.assertTrue(unknown.exists())
-                    unknown.unlink()
+        unknown = self.root / "trash"
+        unknown.mkdir()
+        with self.assertRaisesRegex(ValueError, "Unexpected staging entry"):
+            stage._validate_medium_layout(self.root)
+        self.assertTrue(unknown.is_dir())
+        unknown.rmdir()
+        folder = self.root / "images"
+        folder.mkdir()
+        (folder / "sharky00.vmdk.zst").touch()
+        stage._validate_medium_layout(self.root)
+        for name in ("notes.txt", "sharky00-lockdown.vmdk.zst", "bunny00.qcow2.zst"):
+            with self.subTest(name=name):
+                unknown = folder / name
+                unknown.touch()
+                with self.assertRaisesRegex(ValueError, "Unexpected image entry"):
+                    stage._validate_medium_layout(self.root)
+                self.assertTrue(unknown.exists())
+                unknown.unlink()
 
-    def test_completion_marker_and_complete_image_set(self):
-        with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
-            images = root / "images"
-            images.mkdir()
-            rows = [csv_model.CsvRow(2, {"vm": "sharky00"}, False),
-                    csv_model.CsvRow(3, {"vm": "sharky01"}, False),
-                    csv_model.CsvRow(4, {"vm": "sharky02"}, False)]
-            cfg = replace(config.load_config(), mode="lockdown")
-            stamp = root / "ROLLOUT-STAGED.txt"
-            valid = ("NixOS-Bunny rollout medium\nmode=lockdown\nschool_arch=amd64\n"
-                     "school_images=2\nschool_vms=sharky00,sharky01\n")
-            for row in rows[:2]:
-                for suffix in (".vmdk.zst", ".vmdk.zst.sha256"):
-                    (images / (row.vm + suffix)).touch()
-            with patch.object(stage, "REPO_ROOT", root), patch.object(config, "REPO_ROOT", root):
-                with self.assertRaisesRegex(ValueError, "Missing rollout completion marker"):
-                    stage.validate_staged_medium(cfg, rows, rows[:1])
-                for invalid in (valid.replace("lockdown", "classroom"), valid.replace("=2", "=1"),
-                                valid.replace("amd64", "arm64"), valid + "mode=lockdown\n",
-                                valid.replace("sharky01", "sharky00"),
-                                valid.replace("sharky01", "sharky99"),
-                                valid.split("school_vms=")[0], valid.replace("sharky00,sharky01", "")):
-                    stamp.write_text(invalid)
-                    with self.assertRaises(ValueError):
-                        stage.validate_staged_medium(cfg, rows, rows[:1])
-                stamp.write_text(valid)
-                for selected in (rows[:1], rows[:2], rows[1:2], []):
-                    stage.validate_staged_medium(cfg, rows, selected)
-                for selected in (rows, rows[2:]):
-                    with self.assertRaisesRegex(ValueError, "Selected rollout VMs not staged: sharky02"):
-                        stage.validate_staged_medium(cfg, rows, selected)
-                unexpected = images / "sharky02.vmdk.zst"
-                unexpected.touch()
-                with self.assertRaisesRegex(ValueError, "Incomplete or unexpected"):
-                    stage.validate_staged_medium(cfg, rows, rows[:1])
-                unexpected.unlink()
-                actual_images = root / "actual-images"
-                images.rename(actual_images)
-                images.symlink_to(actual_images, target_is_directory=True)
-                with self.assertRaisesRegex(ValueError, "Expected the staged school image directory"):
-                    stage.validate_staged_medium(cfg, rows, rows[:1])
-                images.unlink()
-                actual_images.rename(images)
-                (images / "sharky01.vmdk.zst.sha256").unlink()
-                with self.assertRaisesRegex(ValueError, "Incomplete or unexpected"):
-                    stage.validate_staged_medium(cfg, rows, rows[:1])
+    def fixture(self, mode="lockdown", arch="amd64", private=()):
+        """Prepare finalized VM records, real compressed pairs and run the actual export."""
+        path = self.root / "assignments.csv"
+        path.write_text(CSV)
+        (self.root / "private-devices.csv").write_text("id,profile\n" + "".join(private))
+        cfg = replace(config.load_vms(), mode=mode, vm_images_root=self.root / "vms",
+                      classroom_assignments=path, lockdown_assignments=path,
+                      run=config.RunConfig(vms_include=("I3A",))).for_lineage(arch + "/golden-test")
+        directory = cfg.vm_artifacts_dir
+        directory.mkdir(parents=True, exist_ok=True)
+        provenance.write_record(provenance.golden_record_path(cfg.golden_finalized_image),
+                                {"generation": "fixture-" + arch})
+        doc = csv_model.read_rollout_csv(path, host_prefix=cfg.host_prefix)
+        for row in doc.active_rows()[:2]:
+            a = artifacts.image_artifacts(row.vm)
+            a.qcow2(directory).touch(); a.vars(directory).touch()
+            exported = {}
+            for image in (a.compressed(directory), a.compressed_qcow2(directory)):
+                image.write_bytes((arch + row.vm + image.suffix).encode())
+                exported[image.name] = artifacts.write_checksum_sidecar(image)
+            provenance.write_record(provenance.vm_record_path(directory, row.vm), {
+                "inputs": {"arch": arch, "mode": mode, "student": provenance.identity(row),
+                           "golden_generation": "fixture-" + arch}, "exports": exported})
+        with patch.object(config, "CONFIG_DIR", self.root), patch.object(images, "need_cmd"), \
+             patch.object(images, "check_ssh_port_free"), patch.object(images, "verify_checksum_sidecar", wraps=artifacts.verify_checksum_sidecar) as verify:
+            self.assertEqual(images.build_rollout_images(cfg), 0)
+            self.assertEqual(len([c.args[0] for c in verify.call_args_list]), len(set(c.args[0] for c in verify.call_args_list)))
+        return directory / f"{mode}.rollout.json"
+
+    def stage_cfg(self, *sources):
+        return replace(config.load_stage(), sources=sources, rollout_staging_dir=self.root / "ssd",
+                       run=config.RunConfig(rollout_include=("00",)))
 
     def test_selective_stage_and_rollout(self):
-        with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
-            csv_text = ",".join(csv_model.CANONICAL_FIELDS) + "\n" + (
-                "PC1,00,I3A,alice,Alice,alice@example.invalid,Alice.Windows\n"
-                "PC2,01,I3A,bob,Bob,bob@example.invalid,Bob.Windows\n"
-                "PC3,02,E3A,carol,Carol,carol@example.invalid,Carol.Windows\n")
-            classroom = root / "bunny.csv"
-            lockdown = root / "sharky.csv"
-            classroom.write_text(csv_text)
-            lockdown.write_text(csv_text)
-            base = config.load_config()
-            cfg = replace(base, mode="lockdown", arch="amd64", vm_images_root=root / "vms",
-                          classroom_assignments=classroom, lockdown_assignments=lockdown,
-                          rollout_staging_dir=root / "ssd", rollout_windows_domain="GBS",
-                          run=replace(base.run, vms_include=("I3A",), vms_exclude=(),
-                                      rollout_include=("00",), rollout_exclude=(), dry_run=False))
-            # Actual runs load their mode from the same TOML that is staged.
-            # Mirror that contract instead of depending on the semester default.
-            cfg.vm_artifacts_dir.mkdir(parents=True)
-            provenance.write_record(provenance.golden_record_path(
-                cfg.vm_artifacts_dir.with_name(cfg.vm_artifacts_dir.name + ".finalized.qcow2")),
-                {"generation": "fixture"})
-            rows = csv_model.read_rollout_csv(lockdown, host_prefix="sharky").active_rows()
-            for row in rows[:2]:
-                vm = row.vm
-                image = artifacts.image_artifacts(vm).compressed(cfg.vm_artifacts_dir)
-                image.write_bytes(vm.encode())
-                sha = artifacts.write_checksum_sidecar(image)
-                provenance.write_record(provenance.vm_record_path(cfg.vm_artifacts_dir, vm), {
-                    "inputs": {"arch": "amd64", "mode": "lockdown", "student": provenance.identity(row),
-                               "golden_generation": "fixture"}, "exports": {image.name: sha}})
-            # No E3A artifact exists. Staging must not require it.
-            self.assertEqual(stage.stage_rollout(cfg), 0)
-            ssd = cfg.rollout_staging_dir
-            self.assertEqual((ssd / "scripts/config/rollout-sharky.csv").read_text(), csv_text)
-            self.assertIn("school_vms=sharky00,sharky01", (ssd / "ROLLOUT-STAGED.txt").read_text())
-            staged_config = ssd / "scripts/config/rollout.toml"
-            rollout_table = tomllib.loads(staged_config.read_text())["rollout"]
-            self.assertNotIn("prepared_images_dir", rollout_table)
-            self.assertEqual(rollout_table["staging_dir"], "")
-            staged = replace(config.load_config(staged_config, phase="staged"), logs_dir=ssd / "logs", run=cfg.run)
-            self.assertIsNone(staged.rollout_staging_dir)
-            self.assertEqual(staged.lockdown_assignments, ssd / "scripts/config/rollout-sharky.csv")
-            with patch.object(stage, "REPO_ROOT", ssd), patch.object(config, "REPO_ROOT", ssd), \
-                 patch.object(rollout, "deploy_one") as deploy:
-                self.assertEqual(staged.rollout_prepared_images_dir, ssd / "images")
-                self.assertEqual(rollout.rollout_images(staged), 0)
-                self.assertEqual([c.kwargs["vm"] for c in deploy.call_args_list], ["sharky00"])
-                deploy.reset_mock()
-                # Changing rollout selection must not require staging again.
-                full = replace(staged, run=replace(staged.run, rollout_include=("I3A",)))
-                self.assertEqual(rollout.rollout_images(full), 0)
-                self.assertEqual([c.kwargs["vm"] for c in deploy.call_args_list], ["sharky00", "sharky01"])
-                for emergency, dry_run in ((False, False), (True, False), (False, True)):
-                    deploy.reset_mock()
-                    invalid = replace(staged, run=replace(staged.run, rollout_include=("*",),
-                                      rollout_without_verification=emergency, dry_run=dry_run))
-                    self.assertEqual(rollout.rollout_images(invalid), 2)
-                    deploy.assert_not_called()
-            # Failed preflight leaves the previous medium untouched.
-            marker = (ssd / "ROLLOUT-STAGED.txt").read_bytes()
-            with self.assertRaisesRegex(ValueError, "recorded rollout attempts"):
-                stage.stage_rollout(cfg)
-            # Restore test fixture to the state before any remote attempt.
-            (ssd / "logs/rollout-targets.jsonl").unlink()
-            with self.assertRaises(FileNotFoundError):
-                stage.stage_rollout(replace(cfg, run=replace(cfg.run, vms_include=("*",))))
-            self.assertEqual((ssd / "ROLLOUT-STAGED.txt").read_bytes(), marker)
-            with patch.object(stage.shutil, "disk_usage", return_value=Mock(free=0)):
-                with self.assertRaisesRegex(OSError, "Insufficient SSD space"):
-                    stage.stage_rollout(cfg)
-                self.assertEqual((ssd / "ROLLOUT-STAGED.txt").read_bytes(), marker)
-            with patch.object(stage, "_copy_verified_image", side_effect=RuntimeError("copy failed")):
-                with self.assertRaisesRegex(RuntimeError, "copy failed"):
-                    stage.stage_rollout(cfg)
-                self.assertFalse((ssd / "ROLLOUT-STAGED.txt").exists())
-            # Restaging a smaller selection removes the previously staged pair.
-            self.assertEqual(stage.stage_rollout(replace(cfg, run=replace(cfg.run, vms_exclude=("01",)))), 0)
-            self.assertEqual({p.name for p in (ssd / "images").iterdir()},
-                             {"sharky00.vmdk.zst", "sharky00.vmdk.zst.sha256"})
-
-    def test_private_profiles_follow_staging_selection_across_architectures(self):
-        with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
-            classroom = root / "classroom.csv"
-            classroom.write_text(",".join(csv_model.CANONICAL_FIELDS) + "\n"
-                                 "PC1,00,I3A,alice,Alice,alice@example.invalid,Alice.Windows\n"
-                                 "PC2,01,E3A,bob,Bob,bob@example.invalid,Bob.Windows\n")
-            (root / "private-devices.csv").write_text("id,profile\n00,macos-arm64\n00,linux-amd64\n01,windows-amd64\n")
-            base = config.load_config()
-            cfg = replace(base, mode="classroom", arch="arm64", classroom_assignments=classroom,
-                          vm_images_root=root / "vms", run=replace(base.run, vms_include=("I3A",), vms_exclude=()))
-            doc = csv_model.read_rollout_csv(classroom, host_prefix=cfg.classroom_prefix)
-            with patch.object(config, "CONFIG_DIR", root), patch.object(stage, "require_vm"), patch.object(stage, "require_export"), patch.object(stage, "verify_checksum_sidecar", return_value="a" * 64) as verify:
-                school = stage._preflight_school_images(cfg, doc)
-                private = stage._preflight_private_images(cfg, doc)
-            self.assertEqual([item.vm for item in school], ["bunny00"])
-            self.assertEqual(school[0].image.parent, root / "vms" / "amd64" / cfg.golden_image.stem)
-            self.assertEqual(cfg.rollout_staging_source_dir, school[0].image.parent)
-            self.assertEqual({(item.device.vm, item.arch, item.image.name) for item in private},
-                             {("bunny00", "arm64", "bunny00.vmdk.zst"), ("bunny00", "amd64", "bunny00.qcow2.zst")})
-            self.assertEqual(verify.call_count, 3)
-
-    def test_rollout_checks_marker_before_deploy_even_in_emergency(self):
-        with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
-            images = root / "images"
-            images.mkdir()
-            source = root / "rollout-sharky.csv"
-            source.write_text(",".join(csv_model.CANONICAL_FIELDS) + "\nPC1,00,I3A,test,Test,test@example.invalid,Test.User\n")
-            cfg = Mock(mode="lockdown", arch="amd64", host_prefix="sharky",
-                       rollout_windows_vm_directory=r"C:\MCT_VMS", assignments_file=source,
-                       rollout_prepared_images_dir=images, logs_dir=root)
-            cfg.run.rollout_include = ("00",)
-            cfg.run.rollout_exclude = ()
+        source = self.fixture()
+        cfg = self.stage_cfg(source)
+        self.assertEqual(stage.stage_rollout(cfg), 0)
+        ssd = cfg.rollout_staging_dir
+        state = ssd / "scripts/config/rollout-state.json"
+        self.assertEqual((ssd / "scripts/config/rollout-sharky.csv").read_text(), CSV)
+        staged = config.load_staged(state.parent)
+        self.assertEqual([item["vm"] for item in staged.baked["school_targets"]], ["sharky00", "sharky01"])
+        self.assertNotIn("sources", tomllib.loads((state.parent / "rollout.toml").read_text())["rollout"])
+        self.assertFalse(hasattr(staged, "golden_image"))
+        with patch.object(config, "REPO_ROOT", ssd), patch.object(rollout, "deploy_one") as deploy:
+            self.assertEqual(rollout.rollout_images(staged), 0)
+            self.assertEqual([c.kwargs["vm"] for c in deploy.call_args_list], ["sharky00"])
+            deploy.reset_mock()
+            full = replace(staged, run=replace(staged.run, rollout_include=("I3A",)))
+            self.assertEqual(rollout.rollout_images(full), 0)
+            self.assertEqual([c.kwargs["vm"] for c in deploy.call_args_list], ["sharky00", "sharky01"])
             for emergency, dry_run in ((False, False), (True, False), (False, True)):
-                cfg.run.rollout_without_verification = emergency
-                cfg.run.dry_run = dry_run
-                cfg.run.extra_diagnostics = False
-                with patch.object(stage, "REPO_ROOT", root), patch.object(rollout, "deploy_one") as deploy:
-                    self.assertEqual(rollout.rollout_images(cfg), 2)
-                    deploy.assert_not_called()
+                deploy.reset_mock()
+                invalid = replace(staged, run=replace(staged.run, rollout_include=("*",),
+                                  rollout_without_verification=emergency, dry_run=dry_run))
+                self.assertEqual(rollout.rollout_images(invalid), 2)
+                deploy.assert_not_called()
+        marker = state.read_bytes()
+        with self.assertRaisesRegex(ValueError, "recorded rollout attempts"):
+            stage.stage_rollout(cfg)
+        (ssd / "logs/rollout-targets.jsonl").unlink()
+        with patch.object(stage.shutil, "disk_usage", return_value=Mock(free=0)):
+            with self.assertRaisesRegex(OSError, "Insufficient SSD space"):
+                stage.stage_rollout(cfg)
+            self.assertEqual(state.read_bytes(), marker)
+        with patch.object(stage, "_copy_verified_image", side_effect=RuntimeError("copy failed")):
+            with self.assertRaisesRegex(RuntimeError, "copy failed"):
+                stage.stage_rollout(cfg)
+            self.assertFalse(state.exists())
+        manifest = provenance.read_record(source)
+        del manifest["images"]["sharky01"]
+        provenance.write_record(source, manifest)
+        self.assertEqual(stage.stage_rollout(cfg), 0)
+        self.assertEqual({p.name for p in (ssd / "images").iterdir()},
+                         {"sharky00.vmdk.zst", "sharky00.vmdk.zst.sha256"})
+
+    def test_completion_manifest_and_complete_image_set(self):
+        cfg = self.stage_cfg(self.fixture())
+        stage.stage_rollout(cfg)
+        ssd = cfg.rollout_staging_dir
+        staged = config.load_staged(ssd / "scripts/config")
+        rows = csv_model.read_rollout_csv(staged.assignments_file, host_prefix=staged.host_prefix).active_rows()
+        with patch.object(config, "REPO_ROOT", ssd):
+            for selected in (rows[:1], rows[:2], rows[1:2], []):
+                stage.validate_staged_medium(staged, rows, selected)
+            with self.assertRaisesRegex(ValueError, "not staged"):
+                stage.validate_staged_medium(staged, rows, rows)
+            # Duplicate or foreign VM in the committed selection is rejected.
+            for names in (["sharky00", "sharky00"], ["sharky00", "bunny01"], []):
+                invalid = replace(staged, baked={"school_targets": [{"vm": v} for v in names]})
+                with self.assertRaises(ValueError):
+                    stage.validate_staged_medium(invalid, rows, rows[:1])
+            folder = ssd / "images"
+            extra = folder / "sharky02.vmdk.zst"
+            extra.touch()
+            with self.assertRaisesRegex(ValueError, "Incomplete or unexpected"):
+                stage.validate_staged_medium(staged, rows, rows[:1])
+            extra.unlink()
+            target = ssd / "real-images"
+            folder.rename(target); folder.symlink_to(target, target_is_directory=True)
+            with self.assertRaisesRegex(ValueError, "Expected the staged school image directory"):
+                stage.validate_staged_medium(staged, rows, rows[:1])
+            folder.unlink(); target.rename(folder)
+            (folder / "sharky01.vmdk.zst.sha256").unlink()
+            with self.assertRaisesRegex(ValueError, "Incomplete or unexpected"):
+                stage.validate_staged_medium(staged, rows, rows[:1])
+        (ssd / "scripts/config/rollout-state.json").unlink()
+        with self.assertRaisesRegex(ValueError, "Missing provenance"):
+            config.load_staged(ssd / "scripts/config")
+
+    def test_private_profiles_follow_export_selection_across_architectures(self):
+        private = ("00,macos-arm64\n", "00,linux-amd64\n", "00,windows-amd64\n")
+        amd = self.fixture("classroom", "amd64", private)
+        arm = self.fixture("classroom", "arm64", private)
+        cfg = self.stage_cfg(amd, arm)
+        with patch.object(stage, "verify_checksum_sidecar", wraps=artifacts.verify_checksum_sidecar) as verify:
+            _, _, school, selected = stage._preflight_images(cfg)
+        self.assertEqual([item.vm for item in school], ["bunny00", "bunny01"])
+        self.assertEqual({(item.device.vm, item.arch, item.image.name) for item in selected},
+                         {("bunny00", "arm64", "bunny00.vmdk.zst"), ("bunny00", "amd64", "bunny00.qcow2.zst"),
+                          ("bunny00", "amd64", "bunny00.vmdk.zst")})
+        self.assertEqual(verify.call_count, 4)  # two school + two additional private; no duplicate source scan
+        with self.assertRaisesRegex(ValueError, "Missing matching exported private"):
+            stage._preflight_images(self.stage_cfg(amd))
+
+    def test_stale_manifest_and_changed_identity_refused(self):
+        source = self.fixture()
+        cfg = self.stage_cfg(source)
+        manifest = provenance.read_record(source)
+        manifest["images"]["sharky00"]["sharky00.vmdk.zst"] = "b" * 64
+        provenance.write_record(source, manifest)
+        with self.assertRaisesRegex(ValueError, "Export differs"):
+            stage.stage_rollout(cfg)
+        self.assertFalse(cfg.rollout_staging_dir.exists())
+        # PC mapping is not part of baked VM identity.
+        source = self.fixture()
+        mapping = Path(provenance.read_record(source)["assignments"])
+        mapping.write_text(CSV.replace("PC1", "PC9"))
+        self.assertEqual(stage.stage_rollout(cfg), 0)
+        mapping.write_text(CSV.replace("Alice,","Other,"))
+        with self.assertRaisesRegex(ValueError, "student"):
+            stage.stage_rollout(cfg)
 
 
 if __name__ == "__main__":

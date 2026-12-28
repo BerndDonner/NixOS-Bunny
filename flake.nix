@@ -45,6 +45,14 @@
         ];
       };
 
+      goldenFor = system: mkHost system { host = "golden"; };
+      goldenImageFor = system: import ./modules/repart-image.nix {
+        inherit nixpkgs imageDiskSizeGiB;
+        guestSystem = system;
+        buildPkgs = nixpkgs.legacyPackages.${x86System};
+        guest = (goldenFor system).config;
+      };
+
       configsFor = system:
         let
           mk = mkHost system;
@@ -57,7 +65,7 @@
             { name = host + "-prepare"; value = mk { inherit host; }; }
           ]) (hostNames "lockdown"));
         in
-        { golden = mk { host = "golden"; }; } // classroomConfs // lockdownConfs;
+        { golden = goldenFor system; } // classroomConfs // lockdownConfs;
 
       configsBySystem = lib.genAttrs systems configsFor;
 
@@ -78,8 +86,8 @@
           }) (builtins.attrNames confs));
         in
         perHost // {
-          qcow2 = perHost.golden-qcow2;
-          default = perHost.golden-qcow2;
+          qcow2 = goldenImageFor system;
+          default = goldenImageFor system;
         };
 
       smokeHosts = [ "golden" (builtins.head (hostNames "classroom")) (builtins.head (hostNames "lockdown")) ];
@@ -119,6 +127,7 @@
         lib.mapAttrs' (host: value: lib.nameValuePair (host + "-amd64") value) configsBySystem.${x86System}
         // lib.mapAttrs' (host: value: lib.nameValuePair (host + "-arm64") value) configsBySystem.${armSystem}
         // lib.mapAttrs (host: _: throw "Choose architecture explicitly: sudo nixos-rebuild switch --flake .#${host}-amd64 or .#${host}-arm64") configsBySystem.${x86System};
+      goldenImages = lib.genAttrs systems goldenImageFor;
       packages = lib.genAttrs systems packagesFor;
     };
 }

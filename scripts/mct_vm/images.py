@@ -4,7 +4,7 @@ import subprocess
 from pathlib import Path
 
 from .artifacts import image_artifacts, pair_state, verify_checksum_sidecar, write_checksum_sidecar
-from .config import AppConfig
+from .config import VmConfig
 from .csv_model import CsvRow, read_rollout_csv, require_fields
 from .private_devices import active_build_rows, validate_private_devices
 from .runtime import need_cmd, check_ssh_port_free
@@ -15,13 +15,13 @@ def warn(message: str) -> None:
     print(f"WARN:  {message}")
 
 
-def _prepare_output_pair(*, image: Path, sidecar: Path, label: str, dry_run: bool) -> bool:
-    """Return True when a valid finished compressed artifact already exists."""
+def _prepare_output_pair(*, image: Path, sidecar: Path, label: str, dry_run: bool) -> str | None:
+    """Return the verified digest of an existing complete pair, or None."""
     state = pair_state(image, sidecar)
     if state == "complete":
         sha = verify_checksum_sidecar(image, sidecar)
         print(f"{label} already complete; skip (sha256={sha})")
-        return True
+        return sha
 
     # The checksum sidecar is the commit record. A lone image or sidecar is an
     # interrupted build and must not be mistaken for a finished artifact.
@@ -32,10 +32,10 @@ def _prepare_output_pair(*, image: Path, sidecar: Path, label: str, dry_run: boo
         if not dry_run:
             image.unlink(missing_ok=True)
             sidecar.unlink(missing_ok=True)
-    return False
+    return None
 
 
-def _publish_zstd(*, source: Path, building: Path, final: Path, sidecar: Path, label: str) -> None:
+def _publish_zstd(*, source: Path, building: Path, final: Path, label: str) -> str:
     building.unlink(missing_ok=True)
     print(f"{label} compressing {source.name} -> {final.name}")
     subprocess.run(["zstd", "-T0", str(source), "-o", str(building)], check=True)
@@ -44,11 +44,11 @@ def _publish_zstd(*, source: Path, building: Path, final: Path, sidecar: Path, l
 
     building.replace(final)
     sha = write_checksum_sidecar(final)
-    verify_checksum_sidecar(final, sidecar)
     print(f"{label} complete (sha256={sha})")
+    return sha
 
 
-def _build_vmdk_zst(cfg: AppConfig, row: CsvRow) -> None:
+def _build_vmdk_zst(cfg: VmConfig, row: CsvRow, record: dict) -> str | None:
     artifacts = image_artifacts(row.vm)
     qcow2 = artifacts.qcow2(cfg.vm_artifacts_dir)
     vmdk_tmp = artifacts.building_vmdk(cfg.vm_artifacts_dir)
@@ -57,13 +57,15 @@ def _build_vmdk_zst(cfg: AppConfig, row: CsvRow) -> None:
     sidecar = artifacts.checksum(cfg.vm_artifacts_dir)
     label = f"[{row.vm}] VMDK.ZST"
 
-    if _prepare_output_pair(
+    sha = _prepare_output_pair(
         image=zst,
         sidecar=sidecar,
         label=label,
         dry_run=cfg.run.dry_run,
-    ):
-        return
+    )
+    if sha is not None:
+        require_export(record, zst, sha)
+        return sha
 
     print(f"[{row.vm}] {qcow2.name} -> {zst.name} + {sidecar.name}")
     if cfg.run.dry_run:
@@ -88,17 +90,17 @@ def _build_vmdk_zst(cfg: AppConfig, row: CsvRow) -> None:
         ],
         check=True,
     )
-    _publish_zstd(
+    sha = _publish_zstd(
         source=vmdk_tmp,
         building=zst_tmp,
         final=zst,
-        sidecar=sidecar,
         label=label,
     )
     vmdk_tmp.unlink(missing_ok=True)
+    return sha
 
 
-def _build_qcow2_zst(cfg: AppConfig, row: CsvRow) -> None:
+def _build_qcow2_zst(cfg: VmConfig, row: CsvRow, record: dict) -> str | None:
     artifacts = image_artifacts(row.vm)
     qcow2 = artifacts.qcow2(cfg.vm_artifacts_dir)
     zst_tmp = artifacts.building_compressed_qcow2(cfg.vm_artifacts_dir)
@@ -106,34 +108,39 @@ def _build_qcow2_zst(cfg: AppConfig, row: CsvRow) -> None:
     sidecar = artifacts.compressed_qcow2_checksum(cfg.vm_artifacts_dir)
     label = f"[{row.vm}] QCOW2.ZST"
 
-    if _prepare_output_pair(
+    sha = _prepare_output_pair(
         image=zst,
         sidecar=sidecar,
         label=label,
         dry_run=cfg.run.dry_run,
-    ):
-        return
+    )
+    if sha is not None:
+        require_export(record, zst, sha)
+        return sha
 
     print(f"[{row.vm}] {qcow2.name} -> {zst.name} + {sidecar.name}")
     if cfg.run.dry_run:
         return
 
-    _publish_zstd(
+    sha = _publish_zstd(
         source=qcow2,
         building=zst_tmp,
         final=zst,
-        sidecar=sidecar,
         label=label,
     )
+    return sha
 
 
-def build_rollout_images(cfg: AppConfig) -> int:
+def build_rollout_images(cfg: VmConfig) -> int:
     doc = read_rollout_csv(cfg.assignments_file, host_prefix=cfg.host_prefix)
     devices = validate_private_devices(cfg, doc) if cfg.mode == "classroom" else []
     rows = active_build_rows(cfg, doc, devices=devices)
+    manifest = cfg.vm_artifacts_dir / f"{cfg.mode}.rollout.json"
     if not rows:
         source = cfg.build_selection_file
-        warn(f"No VMs selected from {source}")
+        warn(f"No VMs selected from {source}; no export selection")
+        if not cfg.run.dry_run:
+            manifest.unlink(missing_ok=True)
         return 0
 
     records = {}
@@ -153,28 +160,29 @@ def build_rollout_images(cfg: AppConfig) -> int:
             raise FileNotFoundError(
                 f"Missing finished VM for {row.vm}: {qcow2}. Run build-vms first."
             )
-        records[row.vm] = require_vm(cfg, row)
+        records[row.vm] = require_vm(cfg.vm_artifacts_dir, row, arch=cfg.arch, mode=cfg.mode)
 
 
     if not cfg.run.dry_run:
         check_ssh_port_free()
         need_cmd("zstd")
         need_cmd("qemu-img")
+        manifest.unlink(missing_ok=True)
 
-    def export(row, image, sidecar, build):
+    exported = {}
+
+    def export(row, image, build):
         record = records[row.vm]
-        previous = pair_state(image, sidecar)
-        if previous == "complete":
-            require_export(record, image, verify_checksum_sidecar(image, sidecar))
-        build(cfg, row)
+        sha = build(cfg, row, record)
         if not cfg.run.dry_run:
-            record.setdefault("exports", {})[image.name] = verify_checksum_sidecar(image, sidecar)
+            record.setdefault("exports", {})[image.name] = sha
             write_record(vm_record_path(cfg.vm_artifacts_dir, row.vm), record)
+            exported.setdefault(row.vm, {})[image.name] = sha
 
     # Export every selected VM as VMDK.ZST on its configured architecture.
     for row in rows:
         artifact = image_artifacts(row.vm)
-        export(row, artifact.compressed(cfg.vm_artifacts_dir), artifact.checksum(cfg.vm_artifacts_dir), _build_vmdk_zst)
+        export(row, artifact.compressed(cfg.vm_artifacts_dir), _build_vmdk_zst)
 
     # Private Linux machines use QCOW2 directly. Build the additional packed
     # QCOW2 only for students whose private-device profile asks for it.
@@ -187,6 +195,18 @@ def build_rollout_images(cfg: AppConfig) -> int:
         for row in rows:
             if row.vm in linux_private_vms:
                 artifact = image_artifacts(row.vm)
-                export(row, artifact.compressed_qcow2(cfg.vm_artifacts_dir), artifact.compressed_qcow2_checksum(cfg.vm_artifacts_dir), _build_qcow2_zst)
+                export(row, artifact.compressed_qcow2(cfg.vm_artifacts_dir), _build_qcow2_zst)
 
+    if not cfg.run.dry_run:
+        # Publish one selected, complete export set. PC mappings can still be
+        # edited in the encrypted assignment document or the staged SSD CSV.
+        write_record(manifest, {
+            "arch": cfg.arch, "mode": cfg.mode, "host_prefix": cfg.host_prefix,
+            "assignments": str(cfg.assignments_file),
+            "golden_generation": records[rows[0].vm]["inputs"]["golden_generation"],
+            "images": exported,
+            "private": [{"vm": device.vm, "profile": device.profile}
+                        for device in devices if device.vm in exported],
+        })
+        print(f"Completed export selection: {manifest}")
     return 0

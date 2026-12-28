@@ -160,8 +160,13 @@ class Layout:
     def prepare_replace(self, sid: str) -> None:
         self._invoke('check-replace', sid)
 
-    def publish(self, sid: str, *, preserve_existing: bool = False) -> None:
-        self._invoke('publish-new' if preserve_existing else 'publish', sid)
+    def publish(self, sid: str, *, exam_sha: str | None = None, unverified: bool = False) -> None:
+        if exam_sha is None:
+            self._invoke('publish', sid)
+        else:
+            if not is_sha256(exam_sha):
+                raise ValueError('Invalid exam publication checksum')
+            self._invoke('publish-new', sid, exam_sha, 'unverified' if unverified else 'sha256')
 
     def cleanup(self, sid: str, *, expected_sha: str, dry_run: bool) -> str:
         """Inspect or remove exactly this VM and its staging artifacts."""

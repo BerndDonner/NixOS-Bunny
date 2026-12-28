@@ -3,7 +3,7 @@ from __future__ import annotations
 import csv
 from dataclasses import dataclass
 
-from .config import AppConfig
+from .config import VmConfig
 from .csv_model import CsvDocument, CsvRow, ID_RE, read_rollout_csv
 from .selection import select_rows
 
@@ -24,7 +24,7 @@ class PrivateDevice:
     artifact_format: str
 
 
-def validate_private_devices(cfg: AppConfig, doc: CsvDocument | None = None) -> list[PrivateDevice]:
+def validate_private_devices(cfg: VmConfig, doc: CsvDocument | None = None) -> list[PrivateDevice]:
     """Read and validate scripts/config/private-devices.csv.
 
     The file deliberately contains only two columns: id,profile.
@@ -112,7 +112,7 @@ def validate_private_devices(cfg: AppConfig, doc: CsvDocument | None = None) -> 
 
 
 def active_build_rows(
-    cfg: AppConfig, doc: CsvDocument | None = None, *, devices: list[PrivateDevice] | None = None,
+    cfg: VmConfig, doc: CsvDocument | None = None, *, devices: list[PrivateDevice] | None = None,
 ) -> list[CsvRow]:
     """Return the VM rows that should be built for the active architecture.
 

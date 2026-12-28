@@ -18,8 +18,9 @@ def assert_git_repo_root(repo: Path) -> None:
 
 
 def find_repositories(root: Path) -> list[tuple[str, Path]]:
-    from mct_vm.config import load_config
+    from mct_vm.config import load_golden, load_vms, combine_inventory
 
     assert_git_repo_root(root)
-    cfg = load_config(root / "scripts/config/vms.toml")
-    return [(".", root), *((name, repo.path) for name, repo in cfg.repositories.items())]
+    directory = root / "scripts/config"
+    repos = combine_inventory(load_golden(directory), load_vms(directory)).repositories
+    return [(".", root), *((name, repo.path) for name, repo in repos.items())]

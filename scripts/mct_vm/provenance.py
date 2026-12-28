@@ -7,7 +7,7 @@ import tempfile
 from pathlib import Path
 from uuid import uuid4
 
-from .config import AppConfig
+from .config import GoldenConfig, ImageConfig, VmConfig
 from .csv_model import CsvRow
 
 
@@ -39,7 +39,7 @@ def golden_record_path(image: Path) -> Path:
     return image.with_suffix(".build.json")
 
 
-def new_golden_record(cfg: AppConfig, revision: str, build: dict) -> dict:
+def new_golden_record(cfg: GoldenConfig, revision: str, build: dict) -> dict:
     return {
         "generation": str(uuid4()), "arch": cfg.arch, "revision": revision,
         "image": build, "bootstrap_repo": cfg.nixos_bunny_bootstrap_repo,
@@ -48,11 +48,11 @@ def new_golden_record(cfg: AppConfig, revision: str, build: dict) -> dict:
     }
 
 
-def finalized_golden(cfg: AppConfig) -> dict:
+def finalized_golden(cfg: ImageConfig) -> dict:
     record = read_record(golden_record_path(cfg.golden_finalized_image))
     if (record.get("arch") != cfg.arch or not record.get("generation")
-            or record.get("bootstrap_repo") != cfg.nixos_bunny_bootstrap_repo):
-        raise ValueError(f"Golden architecture or bootstrap source differs: {cfg.golden_finalized_image}")
+            or not record.get("bootstrap_repo")):
+        raise ValueError(f"Invalid finalized Golden provenance: {cfg.golden_finalized_image}")
     return record
 
 
@@ -71,13 +71,11 @@ def require_same(actual: dict, expected: dict, *, label: str) -> None:
         raise ValueError(f"{label}: provenance differs ({', '.join(changed)}); explicitly reset/rebuild the affected artifacts.")
 
 
-def require_vm(cfg: AppConfig, row: CsvRow, *, arch: str | None = None) -> dict:
-    arch = arch or cfg.arch
-    directory = cfg.vm_artifacts_dir_for(arch)
+def require_vm(directory: Path, row: CsvRow, *, arch: str, mode: str) -> dict:
     record = read_record(vm_record_path(directory, row.vm))
     inputs = record["inputs"]
     require_same({key: inputs[key] for key in ("arch", "mode", "student")},
-                 {"arch": arch, "mode": cfg.mode, "student": identity(row)}, label=row.vm)
+                 {"arch": arch, "mode": mode, "student": identity(row)}, label=row.vm)
     # A reset of the finalized Golden must never make outputs from the old generation current.
     golden = read_record(golden_record_path(directory.with_name(directory.name + ".finalized.qcow2")))
     if inputs["golden_generation"] != golden["generation"]:

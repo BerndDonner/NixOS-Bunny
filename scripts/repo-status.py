@@ -2,11 +2,12 @@
 """Show the configured teacher repositories and guest deployments without fetching."""
 import subprocess
 import sys
-from mct_vm.config import load_config
+from mct_vm.config import load_golden, load_vms, combine_inventory
 from repo_common import ROOT, assert_git_repo_root, git
 
 def main():
-    cfg = load_config()
+    golden, vms = load_golden(), load_vms()
+    cfg = combine_inventory(golden, vms)
     failed = False
     for name, path in [(".", ROOT), *((key, repo.path) for key, repo in cfg.repositories.items())]:
         print(f"\n{name}: {path}", flush=True)

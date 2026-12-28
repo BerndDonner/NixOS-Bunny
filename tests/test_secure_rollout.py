@@ -87,15 +87,23 @@ class SecureRolloutTests(unittest.TestCase):
     def test_exam_preserves_existing_disk_even_on_force_or_emergency(self):
         self.archive.write_bytes(b"compressed")
         self.verified.write_text(SHA)
-        self.published.write_text(f"{SHA} {SID}")
+        exam_marker = self.stage / "bunny01.vmdk.zst.deployed.exam.sha256"
+        exam_marker.write_text(f"{SHA} {SID}")
         self.layout.state.return_value = "ready"
         self.run_deploy(lockdown=True)
         for settings in ({"force": True}, {"emergency": True}):
             with self.assertRaisesRegex(RuntimeError, "Refusing to overwrite"):
                 self.run_deploy(lockdown=True, **settings)
-        self.published.unlink()
+        exam_marker.unlink()
         with self.assertRaisesRegex(RuntimeError, "Refusing to overwrite"):
             self.run_deploy(lockdown=True)
+        self.assertEqual(self.events, [])
+
+    def test_classroom_never_replaces_exam_marker(self):
+        (self.stage / "bunny01.vmdk.zst.deployed.exam.sha256").write_text(f"{SHA} {SID}")
+        self.layout.state.return_value = "ready"
+        with self.assertRaisesRegex(RuntimeError, "protected exam deployment"):
+            self.run_deploy(force=True)
         self.assertEqual(self.events, [])
 
     def test_acl_failure_has_no_copy_or_task(self):
@@ -117,6 +125,36 @@ class SecureRolloutTests(unittest.TestCase):
             self.run_deploy()
         self.assertFalse(self.published.exists())
         self.assertTrue(self.verified.exists())
+
+    def test_exam_publication_delegates_identity_to_protected_helper(self):
+        marker = self.stage / "bunny01.vmdk.zst.deployed.exam.sha256"
+        def interrupted(sid, *, exam_sha):
+            self.assertEqual((sid, exam_sha), (SID, SHA))
+            # Model interruption after the protected helper persisted identity
+            # and moved the disk, before returning to Python.
+            marker.write_text(f"{exam_sha} {sid}")
+            raise RuntimeError("interrupted publication")
+        self.layout.publish.side_effect = interrupted
+        with self.assertRaisesRegex(RuntimeError, "interrupted"):
+            self.run_deploy(lockdown=True)
+        self.assertEqual(marker.read_text(), f"{SHA} {SID}")
+        self.assertFalse(self.published.exists())
+        self.layout.state.return_value = "ready"
+        self.run_deploy(lockdown=True)  # preserves disk, does not re-publish
+        self.layout.publish.assert_called_once_with(SID, exam_sha=SHA)
+
+    def test_exam_marker_precedes_disk_move_and_cleanup_is_exam_specific(self):
+        # The Windows API itself needs the real NTFS acceptance test.
+        script = windows_acl.HELPER.read_text()
+        branch = script.split("if ($Action -eq 'publish-new') {", 1)[1]
+        self.assertLess(branch.index("$stream.Flush($true)"), branch.index("[IO.File]::Move($stagedDisk,$disk)"))
+        self.assertLess(branch.index("[IO.File]::Move($stagedDisk,$disk)"), branch.index("Set-Descriptor (Get-ItemSafe $final) 'student'"))
+        self.assertIn("Assert-ProtectedFile $vmdk", script)
+        self.assertIn(".deployed.exam.sha256", script)
+        layout = windows_acl.Layout("PC01", r"C:\MCT_VMS", "sharky01")
+        with patch.object(windows_acl, "_call") as call:
+            layout.publish(SID, exam_sha=SHA, unverified=True)
+        call.assert_called_once_with("publish-new", "PC01", r"C:\MCT_VMS", "sharky01", SID, SHA, "unverified")
 
     def test_emergency_uses_staging_and_invalidates_markers(self):
         self.verified.write_text(SHA); self.published.write_text(f'{SHA} {SID}')

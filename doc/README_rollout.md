@@ -28,7 +28,13 @@ bunny12.qcow2.zst
 bunny12.qcow2.zst.sha256
 ```
 
-The SHA256 sidecar always verifies the compressed `.zst` file.
+The SHA256 sidecar always verifies the compressed `.zst` file. Each existing
+pair is hashed once per export command; freshly compressed output is hashed
+once while publishing the sidecar. Destination copies are still verified
+independently.
+A successful export writes `classroom.rollout.json` or `lockdown.rollout.json`
+in the corresponding lineage directory. This is the completed selection,
+not a mutable run filter.
 
 The conversion uses temporary `.building.vmdk` / `.building.vmdk.zst` files.
 The final image plus a matching checksum and VM provenance record is the success state; a later normal run
@@ -48,23 +54,24 @@ Configure a dedicated directory on the mounted SSD:
 
 ```toml
 [rollout]
+sources = ["~/VirtualMashines/amd64/golden-26.11/classroom.rollout.json"]
 staging_dir = "/run/media/bernd/MCT-ROLLOUT/NixOS-Bunny"
 windows_vm_directory = 'C:\MCT_VMS'
 windows_domain = "GBS"
 ```
 
-`stage-rollout` stages the school VMs selected by `[run].vms_include` /
-`vms_exclude`. School images are read from
-`<vm_images_root>/amd64/<golden-stem>/` and copied to `<staging_dir>/images/`,
-regardless of the current build architecture. `check-config` reports these
-school staging paths. On the staged SSD, `rollout` derives the image source
-from the directory containing the deployment tree; it always uses its root
-`images/` directory. There is no `images/` directory needed in the development
-repository and no separate configuration key for this path. Use a fresh dedicated directory for each rollout; an older rollout medium is not migrated.
-In classroom mode, `private-devices.csv` is resolved against the classroom
-assignments and a self-contained `private/` tree is staged with the required
-amd64/arm64 artifacts for the same selected students. Every selected artifact
-must exist and pass its checksum before the SSD is modified.
+Select the AMD64 export manifest for the intended mode and Golden lineage.
+For classroom private ARM64 devices also select the matching ARM64 manifest.
+For exams select `lockdown.rollout.json`. This is an artifact selector,
+not a second definition of the VM configuration.
+`stage-rollout` reads only rollout.toml, the selected export manifests and
+their referenced assignment document (for current PC/account mappings).
+The root `images/` holds exactly the AMD64 export's baked VM selection;
+private profiles are likewise baked. It does not read Golden or VM TOMLs.
+Every selected source is verified against the export and VM receipts, with
+source hashes reused within preflight and each destination checked after
+copying. The stage fails before changing the SSD if any source is missing
+or differs. Use a fresh dedicated directory for each rollout.
 
 ```text
 ./scripts/mct-vm.py stage-rollout
@@ -93,8 +100,8 @@ Requirements are Python 3.11+ and the standard Windows tools used by rollout
 python scripts\mct-vm.py rollout
 ```
 
-Before contacting any classroom PC, rollout requires `ROLLOUT-STAGED.txt`
-with matching mode, architecture, image count and exact staged VM names. The
+Before contacting any classroom PC, rollout requires the completed
+`scripts/config/rollout-state.json`, written atomically after all copies. The
 image directory must contain exactly the recorded image/sidecar pairs. The
 rollout selection must be a subset of that set. An incomplete or interrupted
 stage is rejected, including in emergency and dry-run modes. Older formats are rejected; use a new stage. Selected sidecars are parsed before
@@ -150,9 +157,13 @@ Run outside lessons with VMs completely powered off (not suspended), and no
 concurrent rollout or student access during replacement. A lock/snapshot/extra
 file or open disk blocks replacement; external VMX suspend state cannot be
 reliably detected by the rollout. Unexpected ACLs, reparse points and hard
-links cause failure rather than repair. A failed publication may leave an
-administrator-only incoming/retired directory in staging; inspect it before
-retrying. No recursive deletion of a student-writable VM tree is performed.
+links cause failure rather than repair. A failed classroom publication may leave an administrator-only
+incoming/retired directory in staging; inspect it before retrying.
+Exam publication does not retire or overwrite a disk: it creates/revokes
+an empty admin-only VM directory, flushes an exam-specific protected SHA/SID
+marker, then moves the staged disk and grants access. Interruption after the
+move leaves the protected identity available to cleanup even before the
+student ACL is installed. No claim is made that an emergency copy was verified. No recursive deletion of a student-writable VM tree is performed.
 
 Windows acceptance testing is necessary: PowerShell 5.1 must permit the local
 .NET `Add-Type` helper, the remote Task Scheduler RPC must work, and VMware
@@ -173,7 +184,10 @@ the complete original staged set and all attempted PC mappings from
 `logs/rollout-targets.jsonl`, regardless of current pilot selection.
 The medium cannot be restaged after a rollout attempt; choose a fresh
 directory for each rollout. Cleanup checks the expected image SHA and SID
-against the protected verified or emergency-unverified deployment marker.
+against the protected exam-specific verified or emergency-unverified deployment marker
+(`.deployed.exam.sha256` or `.deployed.exam.unverified`). A classroom marker
+is not accepted. An interrupted exam publication with admin-only ACLs can
+be removed after the same explicit confirmation and identity checks.
 Unknown or mismatched published disks are never deleted.
 This command never operates in classroom mode.
 

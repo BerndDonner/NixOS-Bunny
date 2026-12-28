@@ -14,7 +14,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import quote
 from urllib.request import Request, urlopen
 
-from mct_vm.config import AppConfig, load_config
+from mct_vm.config import VmConfig, load_vms
 from mct_vm.csv_model import CsvRow, read_rollout_csv, require_fields
 
 class ForgejoError(RuntimeError):
@@ -186,7 +186,7 @@ def get_token() -> str:
     return prompt_secret("Forgejo API token: ")
 
 
-def _student_rows(cfg: AppConfig, owner: str) -> tuple[list[CsvRow], int]:
+def _student_rows(cfg: VmConfig, owner: str) -> tuple[list[CsvRow], int]:
     document = read_rollout_csv(cfg.lockdown_assignments, host_prefix=cfg.lockdown_prefix)
     rows = document.active_rows()
     seen: dict[str, int] = {}
@@ -270,7 +270,7 @@ def _process_student(
     *,
     action: str,
     owner: str,
-    cfg: AppConfig,
+    cfg: VmConfig,
     row: CsvRow,
     interactive: bool,
 ) -> str:
@@ -322,7 +322,7 @@ def _process_student(
 
 
 def run_action(*, action: str, dry_run: bool, interactive: bool) -> int:
-    cfg = load_config()
+    cfg = load_vms()
     base_url, owner = f"https://{cfg.forgejo_host}", cfg.forgejo_exam_owner
     students, skipped_owner = _student_rows(cfg, owner)
 

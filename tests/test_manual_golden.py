@@ -12,7 +12,7 @@ from unittest.mock import Mock, patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 from mct_vm import cli, golden, manual_golden, provenance
-from mct_vm.config import load_config
+from mct_vm.config import load_golden
 from dataclasses import replace
 
 
@@ -64,7 +64,7 @@ class ChecklistTests(unittest.TestCase):
     def test_reopen_only_prepared_pair(self):
         with tempfile.TemporaryDirectory() as directory:
             image = Path(directory) / "golden.qcow2"
-            cfg = replace(load_config(), golden_image=image, golden_vars=image.with_suffix(".OVMF_VARS.fd"))
+            cfg = replace(load_golden(), golden_image=image, golden_vars=image.with_suffix(".OVMF_VARS.fd"))
             with patch.object(golden, "_read_live_session", return_value=None), \
                  patch.object(golden, "start_qemu") as start, \
                  patch.object(golden, "_write_session"), patch.object(golden, "wait_for_ssh_service"):
@@ -111,7 +111,7 @@ class PipelineTests(unittest.TestCase):
 
     def run_command(self, command):
         output = StringIO()
-        with patch.multiple(cli, **self.handlers), patch.object(cli, "load_config", return_value=self.cfg), \
+        with patch.multiple(cli, **self.handlers), patch.multiple(cli, load_golden=Mock(return_value=self.cfg), load_vms=Mock(return_value=self.cfg), load_stage=Mock(return_value=self.cfg), load_staged=Mock(return_value=self.cfg)), \
              patch.object(cli, "verify_provisioning_key_pair"), patch.object(cli, "print_run_controls"), \
              redirect_stdout(output), redirect_stderr(StringIO()):
             result = cli.main([command])

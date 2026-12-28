@@ -10,7 +10,7 @@ import tomllib
 from pathlib import Path
 
 from .boot import repart_ready_script
-from .config import AppConfig, REPO_ROOT
+from .config import GoldenConfig, REPO_ROOT, load_vms
 from .golden import _nix_build_generic_qcow2, verify_qcow2_capacity
 from .runtime import (
     check_ssh_port_free,
@@ -25,7 +25,7 @@ from .runtime import (
 )
 
 
-def _snapshot(cfg: AppConfig) -> Path:
+def _snapshot(cfg: GoldenConfig, classroom_prefix: str | None = None) -> Path:
     # Nix's Git flake snapshot includes tracked dirty tracked configuration changes, not
     # ignored assignment CSVs or arbitrary files from the teacher's checkout.
     # Metadata alone can report a path without materializing the source tree.
@@ -46,12 +46,12 @@ def _snapshot(cfg: AppConfig) -> Path:
     vms = tomllib.loads((source / "scripts/config/vms.toml").read_text(encoding="utf-8"))
     if (config["workflow"]["arch"] != cfg.arch
             or config["images"]["disk_size_gib"] != cfg.image_disk_size_gib
-            or vms["classroom"]["host_prefix"] != cfg.classroom_prefix):
+            or vms["classroom"]["host_prefix"] != (classroom_prefix or load_vms().classroom_prefix)):
         raise RuntimeError("The workflow configuration changed during smoke-test preparation.")
     return source
 
 
-def _guest(cfg: AppConfig, script: str, *args: str, timeout: int = 600) -> None:
+def _guest(cfg: GoldenConfig, script: str, *args: str, timeout: int = 600) -> None:
     command = shlex.join(["sudo", "-n", "bash", "-s", "--", *args])
     subprocess.run(
         [*ssh_base(cfg.preparation_host_key), command],
@@ -129,7 +129,7 @@ nix-env -p /nix/var/nix/profiles/system --list-generations || true
 '''
 
 
-def _send_snapshot(cfg: AppConfig, archive: Path) -> str:
+def _send_snapshot(cfg: GoldenConfig, archive: Path) -> str:
     """Upload only the exact frozen source used to construct the image."""
     ssh = ssh_base(cfg.preparation_host_key)
     destination = subprocess.check_output(
@@ -145,14 +145,14 @@ def _send_snapshot(cfg: AppConfig, archive: Path) -> str:
     return destination
 
 
-def vm_smoke_test(cfg: AppConfig) -> int:
+def vm_smoke_test(cfg: GoldenConfig) -> int:
     """Test a fresh Golden -> generic Bunny generation on an isolated disk.
 
     No student assignments, production image names, reset commands or published
     HEAD requirement. The regular repo-bootstrap service runs independently,
     while the rebuild uses the exact local image source sent over SSH.
     """
-    target = cfg.classroom_prefix + "00"
+    target = load_vms().classroom_prefix + "00"
     print(f"VM lifecycle smoke test ({cfg.arch}): golden -> {target}")
     print("New temporary QCOW2 overlay and EFI vars; no Golden or rollout changes.")
     if cfg.run.dry_run:
@@ -177,7 +177,7 @@ def vm_smoke_test(cfg: AppConfig) -> int:
 
     with tempfile.TemporaryDirectory(prefix="mct-vm-smoke-", dir=cfg.vm_images_dir) as directory:
         work = Path(directory)
-        source = _snapshot(cfg)
+        source = _snapshot(cfg, target[:-2])
         archive = work / "source.tar"
         subprocess.run(["tar", "-C", str(source), "-cf", str(archive), "."], check=True)
 

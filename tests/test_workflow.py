@@ -37,7 +37,7 @@ class WorkflowTests(unittest.TestCase):
         classroom.write_text(HEADER + ROWS)
         lockdown.write_text(HEADER + ROWS.replace("PC1", "EXAM1"))
         (self.root / "private-devices.csv").write_text("id,profile\n02,macos-arm64\n")
-        base = config.load_config()
+        base = config.load_vms()
         self.cfg = replace(base, classroom_assignments=classroom,
                            lockdown_assignments=lockdown, classroom_prefix="bunny",
                            lockdown_prefix="sharky",
@@ -103,35 +103,26 @@ class WorkflowTests(unittest.TestCase):
             windows_acl.validate_windows_rows([], required=False, **dict(opts, domain="GBS/invalid"))
 
     def test_check_config_reports_effective_selections(self):
-        cfg = replace(self.cfg, mode="lockdown", arch="arm64", vm_images_root=self.root / "vms",
-                      rollout_staging_dir=self.root / "ssd", run=replace(
-            self.cfg.run, vms_include=("01",), rollout_include=("02",), rollout_exclude=()))
+        cfg = replace(self.cfg, mode="lockdown", golden_refs=("arm64/golden-test",),
+                      vm_images_root=self.root / "vms", run=replace(self.cfg.run, vms_include=("01",)))
+        rollout_cfg = replace(config.load_stage(), rollout_staging_dir=self.root / "ssd",
+                              run=replace(config.RunConfig(), rollout_include=("02",)))
         output = StringIO()
-        with patch.object(cli, "verify_provisioning_key_pair"), \
-             redirect_stdout(output):
+        with patch.object(cli, "verify_provisioning_key_pair"), patch.object(cli, "load_stage", return_value=rollout_cfg), redirect_stdout(output):
             self.assertEqual(cli._config_check(cfg), 0)
-        self.assertRegex(output.getvalue(), r"Build selection\s*: 1 VM\(s\) \(sharky01\)")
+        self.assertRegex(output.getvalue(), r"Build selection: 1 VM\(s\) \(sharky01\)")
         self.assertRegex(output.getvalue(), r"Rollout selection\s*: 1 VM\(s\) \(sharky02\)")
-        self.assertRegex(output.getvalue(), r"SSD staging selection\s*: 1 VM\(s\) \(sharky01\)")
-        self.assertIn("rollout selection outside staging selection: sharky02", output.getvalue())
-        self.assertNotIn("SA1_E3A", output.getvalue())
-        paths = {key.strip(): value.strip() for line in output.getvalue().splitlines()
-                 if line.startswith("  ") and ":" in line for key, value in [line.split(":", 1)]}
-        self.assertEqual(paths["SSD staging source"], str(self.root / "vms" / "amd64" / cfg.golden_image.stem))
-        self.assertEqual(paths["SSD staging root"], str(self.root / "ssd"))
-        self.assertEqual(paths["SSD staging target"], str(self.root / "ssd" / "images"))
-        self.assertNotIn("rollout image source", output.getvalue())
+        self.assertIn("SSD source manifests", output.getvalue())
 
     def test_rollout_image_path_is_derived_not_configured(self):
-        cfg = config.load_config()
-        self.assertEqual(cfg.rollout_prepared_images_dir, ROOT / "images")
+        self.assertFalse(hasattr(config.load_vms(), "rollout_prepared_images_dir"))
         text = (config.CONFIG_DIR / "rollout.toml").read_text()
         for name in ("golden.toml", "vms.toml"):
             (self.root / name).write_bytes((config.CONFIG_DIR / name).read_bytes())
         old_config = self.root / "rollout.toml"
         old_config.write_text(text.replace("[rollout]", '[rollout]\nprepared_images_dir = "images"'))
         with self.assertRaisesRegex(ValueError, r"unknown key\(s\) in \[rollout\]: prepared_images_dir"):
-            config.load_config(old_config)
+            config.load_stage(old_config.parent)
 
     def test_arm_selection_reuses_validated_classroom_snapshot(self):
         cfg = replace(self.cfg, mode="classroom", arch="arm64")
@@ -189,7 +180,7 @@ class WorkflowTests(unittest.TestCase):
              patch.object(real_client, "get_repo", return_value=None), \
              patch.object(real_client, "_request", return_value=(201, {})) as request, \
              patch.object(real_client, "add_collaborator") as grant, \
-             patch.object(exam, "load_config", return_value=cfg), \
+             patch.object(exam, "load_vms", return_value=cfg), \
              patch.object(exam, "_checked_client", return_value=real_client):
             self.assertFalse(cfg.exam_source("I3A").exists())
             self.assertFalse(cfg.exam_source("E3A").exists())
@@ -221,7 +212,7 @@ class WorkflowTests(unittest.TestCase):
             run=replace(self.cfg.run, vms_include=("I3A",)))
         self.assertEqual(cfg.exam_source("I3A"), cfg.exam_source("E3A"))
         output = StringIO()
-        with patch.object(exam, "load_config", return_value=cfg), redirect_stdout(output):
+        with patch.object(exam, "load_vms", return_value=cfg), redirect_stdout(output):
             self.assertEqual(exam.run_action(action="grant", dry_run=True, interactive=False), 0)
         self.assertIn(f"{name}_alice", output.getvalue())
         self.assertIn(f"{name}_bob", output.getvalue())
@@ -230,7 +221,7 @@ class WorkflowTests(unittest.TestCase):
     def test_forgejo_existing_repositories_are_left_unchanged(self):
         client = Mock()
         client.get_repo.return_value = {"private": True, "permissions": {"admin": True}}
-        with patch.object(exam, "load_config", return_value=self.cfg), \
+        with patch.object(exam, "load_vms", return_value=self.cfg), \
              patch.object(exam, "_checked_client", return_value=client):
             self.assertEqual(exam.run_action(action="create-repos", dry_run=False, interactive=False), 0)
         client.create_repo.assert_not_called()
@@ -243,7 +234,7 @@ class WorkflowTests(unittest.TestCase):
         client.get_repo.side_effect = [exam.ForgejoError(503, "test failure"),
                                       {"private": True, "permissions": {"admin": True}}]
         client.is_collaborator.return_value = False
-        with patch.object(exam, "load_config", return_value=self.cfg), \
+        with patch.object(exam, "load_vms", return_value=self.cfg), \
              patch.object(exam, "_checked_client", return_value=client):
             self.assertEqual(exam.run_action(action="grant", dry_run=False, interactive=False), 1)
         client.add_collaborator.assert_called_once_with(self.cfg.forgejo_exam_owner, "SA1_E3A_bob", "bob")
@@ -251,7 +242,7 @@ class WorkflowTests(unittest.TestCase):
     def test_forgejo_missing_repos_are_skipped(self):
         client = Mock()
         client.get_repo.return_value = None
-        with patch.object(exam, "load_config", return_value=self.cfg), \
+        with patch.object(exam, "load_vms", return_value=self.cfg), \
              patch.object(exam, "_checked_client", return_value=client):
             self.assertEqual(exam.run_action(action="grant", dry_run=False, interactive=False), 0)
         client.add_collaborator.assert_not_called()

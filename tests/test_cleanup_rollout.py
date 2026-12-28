@@ -30,14 +30,14 @@ class CleanupRolloutTests(unittest.TestCase):
         self.root = Path(temp.name)
         mapping = self.root / "rollout-sharky.csv"
         mapping.write_text(CSV)
-        base = config.load_config()
-        self.cfg = replace(base, mode="lockdown", arch="amd64", lockdown_prefix="sharky",
-                           lockdown_assignments=mapping, logs_dir=self.root / "logs",
-                           run=replace(base.run, rollout_include=("I3A",), rollout_exclude=(), dry_run=True))
-        (self.root / "rollout-state.json").write_text(json.dumps({"school_targets": [
-            {"vm": "sharky00", "pc": "PC1", "user": "Alice.Windows", "sha": SHA},
-            {"vm": "sharky01", "pc": "PC2", "user": "Bob.Windows", "sha": SHA},
-        ]}))
+        self.cfg = config.RolloutConfig(mode="lockdown", host_prefix="sharky", assignments_file=mapping,
+                      logs_dir=self.root / "logs", rollout_windows_vm_directory=r"C:\MCT_VMS",
+                      rollout_windows_domain="GBS",
+                      run=config.RunConfig(rollout_include=("I3A",), dry_run=True),
+                      baked={"school_targets": [
+                          {"vm": "sharky00", "pc": "PC1", "user": "Alice.Windows", "sha": SHA},
+                          {"vm": "sharky01", "pc": "PC2", "user": "Bob.Windows", "sha": SHA},
+                      ]})
         checksum = patch.object(cleanup, "read_checksum_sidecar", return_value=SHA)
         checksum.start()
         self.addCleanup(checksum.stop)
@@ -73,9 +73,8 @@ class CleanupRolloutTests(unittest.TestCase):
         self.assertIn("2 successful, 0 failed", self.output.getvalue())
 
     def test_scope_and_confirmation_refuse_before_remote_mutation(self):
-        for cfg in (replace(self.cfg, mode="classroom"), replace(self.cfg, arch="arm64"),
-                    replace(self.cfg, lockdown_prefix=self.cfg.classroom_prefix),
-                    replace(self.cfg, lockdown_assignments=self.root / "rollout-sharky.sops.csv")):
+        for cfg in (replace(self.cfg, mode="classroom"),
+                    replace(self.cfg, assignments_file=self.root / "rollout-sharky.sops.csv")):
             with self.subTest(cfg=cfg), self.assertRaises(ValueError):
                 cleanup.cleanup_rollout(cfg)
         cfg = replace(self.cfg, run=replace(self.cfg.run, dry_run=False))

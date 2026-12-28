@@ -249,10 +249,18 @@ temporary selections and operational documentation live in three tracked files:
 
 - `scripts/config/golden.toml`: architecture and name for a new Golden, provisioning and Golden preparation controls.
 - `scripts/config/vms.toml`: mode, selected finalized Golden lineages, assignments and student repository/build controls.
-- `scripts/config/rollout.toml`: SSD destination, school PC target/domain and rollout controls.
+- `scripts/config/rollout.toml`: completed export manifest(s), SSD destination, school PC target/domain and rollout controls.
 
-The Windows SSD contains only its rollout configuration, baked state and the
-active mode's assignment CSV, never the Golden or VM-build TOMLs. The command line only chooses an explicit stage:
+Each preparation command loads only its own stage TOML. VM builds use the
+finalized Golden receipt (including its bootstrap repository and trimming
+decision). Export writes `<mode>.rollout.json` in each selected lineage,
+with the exact completed VM set, compressed digests and private profiles.
+Staging reads these manifests and the referenced SOPS assignment document
+for current PC/account mappings; it does not read the upstream TOMLs or
+reinterpret their selections. Student identity still has to match the VM
+receipt. The Windows SSD contains only its Windows rollout configuration,
+baked state and the active mode's assignment CSV, never the Golden or
+VM-build TOMLs. The command line only chooses an explicit stage:
 
 ```bash
 ./scripts/mct-vm.py edit-assignments  # optional
@@ -284,8 +292,14 @@ The new Golden architecture is selected in `golden.toml`; `vms.toml` selects
 mode and one finalized lineage per architecture, for example
 `golden = ["amd64/golden-26.11", "arm64/golden-26.11"]`. Build/export/reset
 commands iterate the listed lineages. Changing the Golden build architecture
-does not change these references. The school stage requires a selected AMD64
-lineage; private-device exports require the appropriate additional lineage.
+does not change these references. Host-local paths and the SSH key are
+runtime settings, not baked identifiers: `[paths].vm_images_root`,
+`[paths].logs_dir` and `[provisioning].preparation_host_key` may be set
+independently in the two preparation configs (same defaults).
+The pinned Nix flake still defines the guest configurations and their bootstrap
+service; the Golden-only image output does not evaluate the VM inventory.
+The school stage requires an AMD64 export manifest; private-device exports
+require the appropriate additional manifest.
 Each mode has a host prefix and an assignment CSV; its repository selection
 is in `[deployment.<mode>]` in `vms.toml`. Assignment paths are relative to `scripts/config/`; other relative paths are
 resolved relative to the repository root unless documented otherwise. The exact CSV header is
@@ -304,9 +318,16 @@ Temporary run controls remain under `[run]`. `vms_include` / `vms_exclude`
 select rows for `build-vms`, `build-rollout-images` and their selected reset
 commands; `rollout_include` / `rollout_exclude` affect Windows rollout only; exam cleanup covers the entire original staged set plus recorded attempts.
 Patterns are case-insensitive `*`/`?` globs over CSV fields and full-name words.
-`check-config` shows the effective build, rollout and complete SSD selections.
+`check-config` deliberately checks all three configurations and shows build/rollout selections and SSD manifest paths. The actual staging selection is baked by export.
 
 ### Artifact names are the build state
+
+Host provisioning uses Git blob identities of the VM builder, learning-path
+provisioner, boot/SSH runtime and QEMU launcher. A relevant code change
+invalidates a matching VM receipt even if the Nix closure and course Git
+refs are unchanged. Documentation-only commits do not. Production builds
+still require a clean, published NixOS-Bunny revision; dirty source is refused
+rather than treated as current.
 
 There is no second `.state` database. Final artifact pairs and their small `.build.json` provenance records are success markers;
 work-in-progress files use an explicit temporary infix:
@@ -665,16 +686,19 @@ again as appropriate.
 ```
 
 `stage-rollout` verifies every selected school image/sidecar pair and rebuilds the
-staged SSD. School artifacts are copied from
-`<vm_images_root>/amd64/<golden-stem>/` to `<staging_dir>/images/`, as reported
-by `check-config`. The SSD's root `images/` contains the school VMs selected by
-`vms_include` / `vms_exclude`, regardless of the current build architecture.
+staged SSD. Set `[rollout].sources` to the completed export manifests, e.g.
+`["~/VirtualMashines/amd64/golden-26.11/classroom.rollout.json"]` (add
+the ARM64 classroom manifest for private ARM64 devices; use
+`lockdown.rollout.json` for an exam).
+School artifacts are copied from the AMD64 manifest's directory to
+`<staging_dir>/images/`. The SSD's root `images/` contains exactly the
+school VMs selected when the export ran, not the current build filters.
 `rollout` derives this directory from the staged deployment tree.
 For classroom mode it also creates a fully self-contained `private/` area from
-`private-devices.csv` for the same selected students: private Windows uses VMDK.ZST, private Linux uses
+the baked private profiles for the same selected students: private Windows uses VMDK.ZST, private Linux uses
 QCOW2.ZST and Apple-Silicon macOS uses ARM64 VMDK.ZST. Duplicate VMDKs between
 the school and private areas are intentional. Student `INFO.txt` files point to
-the correct image. The completion marker records the exact staged school VM set.
+the correct image. The atomically published `scripts/config/rollout-state.json` records the exact staged school VM set and is the single completion marker.
 `rollout_include` / `rollout_exclude` may select any subset of that set; requests
 for unstaged VMs fail before deployment. Only deployment files are copied;
 unexpected entries in the staging root or

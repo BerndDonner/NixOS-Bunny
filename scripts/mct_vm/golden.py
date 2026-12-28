@@ -13,7 +13,7 @@ from repo_common import assert_git_repo_root, git
 
 from .artifacts import pair_state
 from .boot import repart_ready_script
-from .config import AppConfig, REPO_ROOT
+from .config import GoldenConfig, REPO_ROOT
 from .provenance import golden_record_path, new_golden_record, read_record, write_record
 from .runtime import (
     check_ssh_port_free,
@@ -131,7 +131,7 @@ def ensure_no_live_golden_session() -> None:
     )
 
 
-def require_clean_published_source(cfg: AppConfig, *, command: str) -> str:
+def require_clean_published_source(remote: str, *, command: str) -> str:
     """Return the exact published NixOS-Bunny revision for a build."""
 
     assert_git_repo_root(REPO_ROOT)
@@ -144,7 +144,6 @@ def require_clean_published_source(cfg: AppConfig, *, command: str) -> str:
         )
 
     local_head = git(REPO_ROOT, "rev-parse", "HEAD")
-    remote = cfg.nixos_bunny_bootstrap_repo
     proc = subprocess.run(
         ["git", "ls-remote", "--exit-code", remote, "HEAD"],
         stdout=subprocess.PIPE,
@@ -254,7 +253,7 @@ echo "Chromium start page: $url"
         raise RuntimeError(f"Could not configure Chromium start page: {guest_path}")
 
 
-def _clean_manual_user_traces(cfg: AppConfig) -> None:
+def _clean_manual_user_traces(cfg: GoldenConfig) -> None:
     script = r'''set -euo pipefail
 
 if pgrep -u "$USER" -f '(chromium|/chromium)( |$)' >/dev/null 2>&1; then
@@ -299,7 +298,7 @@ echo "Manual traces cleaned; Chromium preferences/bookmarks/extensions preserved
         raise RuntimeError("Could not clean Bash/Chromium traces from the golden image")
 
 
-def _optimize_image_size(cfg: AppConfig) -> None:
+def _optimize_image_size(cfg: GoldenConfig) -> None:
     if not cfg.optimize_image_size:
         return
     print("Optimizing image size...")
@@ -325,11 +324,11 @@ def _find_built_qcow2(out_paths: list[Path]) -> Path:
 
 
 def _nix_build_generic_qcow2(
-    cfg: AppConfig, *, flake_ref: str = ".", out_link: Path | None = None, receipt: dict | None = None
+    cfg: GoldenConfig, *, flake_ref: str = ".", out_link: Path | None = None, receipt: dict | None = None
 ) -> Path:
     if shutil.which("nix") is None:
         raise FileNotFoundError("Missing required command in PATH: nix")
-    target = f"{flake_ref}#packages.{cfg.nix_system}.qcow2"
+    target = f"{flake_ref}#goldenImages.{cfg.nix_system}"
     cmd = ["nix", "build", target, "--no-update-lock-file", "--json"]
     cmd.extend(["--no-link"] if out_link is None else ["--out-link", str(out_link)])
     print("$ " + shlex.join(cmd))
@@ -350,7 +349,7 @@ def _nix_build_generic_qcow2(
     return _find_built_qcow2([Path(path) for path in result["outputs"].values()])
 
 
-def build_golden(cfg: AppConfig) -> int:
+def build_golden(cfg: GoldenConfig) -> int:
     """Build and automatically prepare a new golden image for manual GUI work.
 
     The command intentionally leaves QEMU running and keeps the disk under a
@@ -391,7 +390,7 @@ def build_golden(cfg: AppConfig) -> int:
         print("Use reset-golden if this work image should be discarded.")
         return 0
 
-    revision = require_clean_published_source(cfg, command="build-golden")
+    revision = require_clean_published_source(cfg.nixos_bunny_bootstrap_repo, command="build-golden")
 
     print("Build golden image and prepare it for manual work")
     print(f"  work image            : {cfg.golden_building_image}")
@@ -478,7 +477,7 @@ def build_golden(cfg: AppConfig) -> int:
     return open_manual_golden(cfg)
 
 
-def open_manual_golden(cfg: AppConfig) -> int:
+def open_manual_golden(cfg: GoldenConfig) -> int:
     if _require_no_partial_pair(cfg.golden_building_image, cfg.golden_building_vars,
                                 label="manual work image") != "complete":
         raise RuntimeError("No automatically prepared Golden work pair. Run build-golden first.")
@@ -513,7 +512,7 @@ def open_manual_golden(cfg: AppConfig) -> int:
     return 0
 
 
-def finalize_golden(cfg: AppConfig) -> int:
+def finalize_golden(cfg: GoldenConfig) -> int:
     """Finalize a powered-off manual golden without ever modifying it in-place."""
 
     finalized_state = _require_no_partial_pair(

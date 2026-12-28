@@ -21,7 +21,7 @@ class VMSnapshotTests(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.source = Path(temporary.name) / "materialized-source"
-        self.cfg = config.load_config()
+        self.cfg = config.load_golden()
         for name in ("flake.nix", "flake.lock", "scripts/config/golden.toml", "scripts/config/vms.toml"):
             destination = self.source / name
             destination.parent.mkdir(parents=True, exist_ok=True)
@@ -61,7 +61,7 @@ class VMSmokeTests(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
-        cfg = config.load_config()
+        cfg = config.load_golden()
         self.cfg = replace(cfg, vm_images_root=self.root / "images",
                            logs_dir=self.root / "logs")
         self.base = self.root / "immutable-base.qcow2"
@@ -114,8 +114,8 @@ class VMSmokeTests(unittest.TestCase):
         self.assertEqual(calls[1].args[5], "inactive")
         self.assertIn("nixos-rebuild switch", calls[2].args[1])
         self.assertEqual(calls[2].args[2], "/tmp/test-snapshot")
-        self.assertEqual(calls[2].args[3:], (self.cfg.classroom_prefix + "00-" + self.cfg.arch,
-                                           self.cfg.classroom_prefix + "00"))
+        self.assertEqual(calls[2].args[3:], (config.load_vms().classroom_prefix + "00-" + self.cfg.arch,
+                                           config.load_vms().classroom_prefix + "00"))
         self.assertEqual(calls[3].args[3], "2")
         self.assertIn("nix-collect-garbage", calls[4].args[1])
         self.assertEqual(calls[5].args[3], "1")
@@ -131,7 +131,7 @@ class VMSmokeTests(unittest.TestCase):
         self.assertEqual(self.guest.call_args_list[0].args[4], "aarch64")
         self.assertEqual(self.guest.call_args_list[0].kwargs["timeout"], 600)
         self.assertEqual(self.guest.call_args_list[2].args[3:],
-                         (cfg.classroom_prefix + "00-arm64", cfg.classroom_prefix + "00"))
+                         (config.load_vms().classroom_prefix + "00-arm64", config.load_vms().classroom_prefix + "00"))
 
     def test_failure_diagnoses_stops_and_removes_only_test_image(self):
         self.cfg.vm_images_dir.mkdir(parents=True)

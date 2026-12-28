@@ -148,3 +148,29 @@ Bei Fragen zur Systemkonfiguration von `kitty` kannst du die vollständige NixOS
   und versuchten Ziele, nicht der Pilot-Auswahl; fremde Marker ablehnen.
 - Die neue Patchserie benötigt noch echte Nix-Evaluation, einen AMD64-
   Lifecycle-/Golden-Pilot sowie Windows-ACL-/Cleanup-Abnahme. Tests bündeln.
+
+
+## Final stage boundaries and publication
+
+- Golden, VM preparation/export, staging and the staged SSD have separate
+  typed config readers. Only check-config / repository administration reads
+  multiple stage inventories deliberately. The host paths/SSH key are runtime
+  locators, not baked guest properties. Golden-only Nix image build uses
+  `goldenImages.<system>`; the existing flake package selectors remain valid.
+- VM build uses the baked Golden bootstrap source and trim decision, Nix
+  drv/out identities, course bundle refs, and Git blob IDs of host provisioning
+  files. Keep the clean/published source requirement. Do not invalidate images
+  for docs-only commits or Windows PC mapping changes.
+- Export publishes a completed per-mode `.rollout.json` manifest per lineage;
+  staging selects it via rollout.toml, checks the baked assignment identity
+  and current PC mapping, not live upstream TOMLs or run filters. Every source
+  checksum at most once per command; each destination checked separately.
+  Only the final atomic SSD rollout-state.json marks successful staging.
+- Exam marker (SHA/SID, verified or emergency-unverified) flushed under
+  protected ACL before moving the disk; cleanup accepts administrator-only
+  partial publication with matching exam marker, never classroom markers,
+  requires explicit confirmation and refuses unknown/uncertain state.
+- No migration for previous receipts or rollout formats. Test using a new
+  export selection and dedicated SSD directory. Real Nix evaluation and Windows
+  PowerShell/NTFS/VMware acceptance remain mandatory; Linux mocks are not a
+  substitute. Bundle practical tests.

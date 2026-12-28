@@ -6,7 +6,7 @@ import sys
 import json
 
 from .assignments import is_encrypted_assignment
-from .config import AppConfig
+from .config import RolloutConfig
 from .csv_model import CsvRow
 from .artifacts import image_artifacts, read_checksum_sidecar, is_sha256
 from .windows_acl import validate_account
@@ -14,16 +14,14 @@ from .stage import validate_staged_medium
 from .windows_acl import Layout
 
 
-def cleanup_rollout(cfg: AppConfig) -> int:
+def cleanup_rollout(cfg: RolloutConfig) -> int:
     if cfg.mode != "lockdown" or cfg.arch != "amd64":
         raise ValueError("cleanup-rollout requires lockdown mode and amd64")
-    if cfg.lockdown_prefix.casefold() == cfg.classroom_prefix.casefold():
-        raise ValueError("Lockdown and classroom VM prefixes must be different")
     if is_encrypted_assignment(cfg.assignments_file):
         raise ValueError("Run cleanup-rollout from the original staged Windows SSD")
     if sys.platform != "win32":
         raise RuntimeError("Run cleanup-rollout on the Windows teacher PC")
-    baked = json.loads((cfg.assignments_file.parent / "rollout-state.json").read_text(encoding="utf-8"))
+    baked = cfg.baked
     planned = baked["school_targets"]
     rows = [CsvRow(0, {"vm": item["vm"]}, False) for item in planned]
     validate_staged_medium(cfg, rows, rows)

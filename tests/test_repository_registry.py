@@ -16,7 +16,7 @@ class RepositoryRegistryTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
-        self.cfg = config.load_config()
+        self.cfg = config.load_vms()
 
     def git(self, repo, *args):
         return subprocess.check_output(["git", "-C", str(repo), *args], text=True,
@@ -33,10 +33,10 @@ class RepositoryRegistryTests(unittest.TestCase):
         return repo
 
     def test_inventory_and_selection(self):
-        self.assertEqual(len(self.cfg.repositories), 7)
+        self.assertEqual(len(self.cfg.repositories), 6)
         for repo in self.cfg.repositories.values():
             self.assertEqual(repo.path.parent, config.REPO_ROOT.parent)
-        self.assertEqual([r.name for r in self.cfg.selected_repositories("golden")],
+        self.assertEqual([r.name for r in config.load_golden().selected_repositories("golden")],
                          ["golden-files-to-copy"])
         self.assertEqual([r.name for r in self.cfg.selected_repositories("classroom", "E3A")],
                          ["MCT-Lernpfad", "MCT_E3A"])
@@ -44,7 +44,7 @@ class RepositoryRegistryTests(unittest.TestCase):
             self.cfg.selected_repositories("lockdown", "E3A")
 
     def test_invalid_configuration(self):
-        original = config.CONFIG_PATH.read_text()
+        original = (config.CONFIG_DIR / "vms.toml").read_text()
         cfgfile = self.root / "vms.toml"
         for name in ("golden.toml", "rollout.toml"):
             (self.root / name).write_bytes((config.CONFIG_DIR / name).read_bytes())
@@ -62,7 +62,7 @@ class RepositoryRegistryTests(unittest.TestCase):
             with self.subTest(after=after):
                 cfgfile.write_text(original.replace(before, after))
                 with self.assertRaises(ValueError):
-                    config.load_config(cfgfile)
+                    config.load_vms(cfgfile.parent)
 
     def test_joint_exam_bundle_once_and_mirror_only_selected_branch(self):
         lp = self.make_source("MCT-Lernpfad")

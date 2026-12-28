@@ -66,3 +66,17 @@ Remaining deployment acceptance (separate from the disposable lifecycle tests):
 - [ ] Evaluate all six image derivations on kitty, run bundled lifecycle tests on
   both architectures when practical. New Golden lineage and regular Bunny /
   Sharky pilot with stage/Windows cleanup acceptance before semester use.
+
+
+## Final architecture correction
+
+- [x] Isolate stage config readers; publish baked export selections and select
+  them from rollout.toml. SSD state is the single completion record.
+- [x] Include Git blob IDs of host provisioning in VM reuse decisions.
+- [x] Eliminate repeated local export/source SHA256 scans.
+- [x] Persist a protected exam-specific marker before publishing a disk;
+  cleanup also accepts an interrupted administrator-only exam publication.
+- [ ] Run six-image Nix evaluation and the AMD64 lifecycle test on kitty;
+  run regular Golden/VM/export/stage and a Windows pilot, including
+  interrupted exam publication cleanup under actual NTFS ACLs. ARM64 native
+  hardware remains untested. Do not repeat manual per-boot shell probes.

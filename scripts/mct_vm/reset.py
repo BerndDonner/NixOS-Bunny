@@ -5,14 +5,14 @@ from datetime import datetime
 from pathlib import Path
 
 from .artifacts import image_artifacts, pair_state
-from .config import AppConfig
+from .config import GoldenConfig, VmConfig, ImageConfig
 from .csv_model import require_fields
 from .golden import ensure_no_live_golden_session
 from .private_devices import active_build_rows
 from .provenance import golden_record_path, vm_record_path, read_record, write_record
 
 
-def _selected_vms(cfg: AppConfig) -> list[str]:
+def _selected_vms(cfg: VmConfig) -> list[str]:
     rows = active_build_rows(cfg)
     for row in rows:
         require_fields(row, ["vm"], command="reset")
@@ -30,7 +30,9 @@ def _remove(paths: list[Path] | tuple[Path, ...], *, dry_run: bool) -> None:
             print(f"Removed {path}")
 
 
-def _remove_vm_family(cfg: AppConfig, *, vms: list[str], include_vm: bool) -> None:
+def _remove_vm_family(cfg: VmConfig, *, vms: list[str], include_vm: bool) -> None:
+    if not cfg.run.dry_run:
+        (cfg.vm_artifacts_dir / f"{cfg.mode}.rollout.json").unlink(missing_ok=True)
     for vm in vms:
         artifacts = image_artifacts(vm)
         paths: list[Path] = []
@@ -47,7 +49,7 @@ def _remove_vm_family(cfg: AppConfig, *, vms: list[str], include_vm: bool) -> No
         _remove(paths, dry_run=cfg.run.dry_run)
 
 
-def _remove_all_downstream(cfg: AppConfig) -> None:
+def _remove_all_downstream(cfg: ImageConfig) -> None:
     # Every derived VM artifact for one golden lineage lives below one
     # dedicated directory. Resetting that golden must never touch another
     # lineage that happens to contain VMs with the same hostnames.
@@ -61,7 +63,7 @@ def _remove_all_downstream(cfg: AppConfig) -> None:
         print(f"Removed derived VM artifact tree {tree}")
 
 
-def reset_rollout_images(cfg: AppConfig) -> int:
+def reset_rollout_images(cfg: VmConfig) -> int:
     ensure_no_live_golden_session()
     vms = _selected_vms(cfg)
     if not vms:
@@ -74,7 +76,7 @@ def reset_rollout_images(cfg: AppConfig) -> int:
     return 0
 
 
-def reset_vms(cfg: AppConfig) -> int:
+def reset_vms(cfg: VmConfig) -> int:
     ensure_no_live_golden_session()
     vms = _selected_vms(cfg)
     if not vms:
@@ -87,7 +89,7 @@ def reset_vms(cfg: AppConfig) -> int:
     return 0
 
 
-def reset_finalized_golden(cfg: AppConfig) -> int:
+def reset_finalized_golden(cfg: GoldenConfig) -> int:
     ensure_no_live_golden_session()
     if pair_state(cfg.golden_image, cfg.golden_vars) != "complete":
         raise RuntimeError(
@@ -113,7 +115,7 @@ def reset_finalized_golden(cfg: AppConfig) -> int:
     return 0
 
 
-def reset_golden(cfg: AppConfig) -> int:
+def reset_golden(cfg: GoldenConfig) -> int:
     ensure_no_live_golden_session()
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     backup_dir = cfg.vm_images_dir / "backups" / cfg.golden_image.stem / stamp

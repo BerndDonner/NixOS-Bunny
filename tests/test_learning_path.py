@@ -10,7 +10,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from mct_vm import learning_path, vm_build
-from mct_vm.config import load_config
+from mct_vm.config import load_vms
 from unittest.mock import patch
 
 
@@ -98,7 +98,7 @@ class LearningPathTests(unittest.TestCase):
                               capture_output=True, text=True, check=True).stdout.strip()
 
     def test_config(self):
-        cfg = load_config()
+        cfg = load_vms()
         repo = cfg.repositories["MCT-Lernpfad"]
         self.assertEqual(repo.path.name, "MCT-Lernpfad")
         self.assertEqual(repo.guest_origin(), "https://forgejo.meisterk.de/Microcontrollertechnik/MCT-Lernpfad.git")

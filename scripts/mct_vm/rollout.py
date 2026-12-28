@@ -21,7 +21,7 @@ from typing import Optional, Dict
 
 from .artifacts import image_artifacts, is_sha256, read_checksum_sidecar, sha256_file
 from .assignments import is_encrypted_assignment
-from .config import AppConfig, SCRIPTS_ROOT
+from .config import RolloutConfig, SCRIPTS_ROOT
 from .csv_model import CsvRow, read_rollout_csv
 from .selection import select_rows
 from .stage import validate_staged_medium
@@ -410,8 +410,9 @@ def deploy_one(
     unc_tools = layout.unc_tools
     unc_zst = _win_join(unc_target, filename)
     marker_path = unc_zst + marker_ext
-    deployed_marker = Path(unc_zst + ".deployed.sha256")
-    unverified_marker = Path(unc_zst + ".deployed.unverified")
+    publication = ".deployed.exam" if lockdown else ".deployed"
+    deployed_marker = Path(unc_zst + publication + ".sha256")
+    unverified_marker = Path(unc_zst + publication + ".unverified")
     unc_vmdk = _win_join(unc_target, f"{vm}.vmdk")
     exp = expected_sha.lower()
     if not is_sha256(exp) or filename != f"{vm}.vmdk.zst":
@@ -430,6 +431,9 @@ def deploy_one(
     if guard.exists():
         raise RuntimeError(f"Uncertain previous SYSTEM task: {guard.read_text(encoding='utf-8').strip()}; inspect Task Scheduler before removing {guard}")
     state = layout.state(sid)
+    if not lockdown and any(Path(unc_zst + ".deployed.exam." + suffix).exists()
+                            for suffix in ("sha256", "unverified")):
+        raise RuntimeError(f"Refusing classroom replacement of a protected exam deployment: {layout.unc_disk}")
     local_zst = os.path.join(src_dir, filename)
     if not os.path.isfile(local_zst):
         raise FileNotFoundError(f"Local file not found: {local_zst}")
@@ -488,9 +492,11 @@ def deploy_one(
             robocopy_one(tmpdir, unc_target, os.path.basename(local_vmdk), retries=retries, dry_run=dry_run, logfile=logfile)
 
             layout.check_privileged_files()
-            layout.publish(sid, preserve_existing=True) if lockdown else layout.publish(sid)
-
-            write_text_file(str(unverified_marker), f"{exp} {sid}\n", dry_run=False, logfile=logfile)
+            if lockdown:
+                layout.publish(sid, exam_sha=exp, unverified=True)
+            else:
+                layout.publish(sid)
+                write_text_file(str(unverified_marker), f"{exp} {sid}\n", dry_run=False, logfile=logfile)
 
             # 5) Manifest row
             append_emergency_manifest(
@@ -573,8 +579,11 @@ def deploy_one(
         poll_sec=unpack_poll_sec, dry_run=False, logfile=logfile,
     )
     layout.check_privileged_files()
-    layout.publish(sid, preserve_existing=True) if lockdown else layout.publish(sid)
-    write_text_file(str(deployed_marker), f"{exp} {sid}\n", dry_run=False, logfile=logfile)
+    if lockdown:
+        layout.publish(sid, exam_sha=exp)
+    else:
+        layout.publish(sid)
+        write_text_file(str(deployed_marker), f"{exp} {sid}\n", dry_run=False, logfile=logfile)
     log("INFO", f"Published {layout.unc_disk} for {sid}", logfile=logfile)
 
 
@@ -591,7 +600,7 @@ _UNPACK_TIMEOUT_SEC = 1800
 _UNPACK_POLL_SEC = 2.0
 
 
-def record_attempt(cfg: AppConfig, *, pc: str, vm: str, user: str, sha: str) -> None:
+def record_attempt(cfg: RolloutConfig, *, pc: str, vm: str, user: str, sha: str) -> None:
     # Persist the actual target before the first remote operation, even if it fails.
     path = cfg.logs_dir / "rollout-targets.jsonl"
     if path.is_symlink():
@@ -602,7 +611,7 @@ def record_attempt(cfg: AppConfig, *, pc: str, vm: str, user: str, sha: str) -> 
         os.fsync(f.fileno())
 
 
-def rollout_images(cfg: AppConfig) -> int:
+def rollout_images(cfg: RolloutConfig) -> int:
     if cfg.arch != "amd64":
         raise ValueError(
             "rollout is the Windows classroom deployment and requires [workflow].arch = 'amd64'. "
@@ -699,7 +708,7 @@ def rollout_images(cfg: AppConfig) -> int:
         validate_windows_rows(rollout_rows, domain=cfg.rollout_windows_domain,
                               root=cfg.rollout_windows_vm_directory,
                               command="rollout", required=True)
-        baked = json.loads((cfg.assignments_file.parent / "rollout-state.json").read_text(encoding="utf-8"))
+        baked = cfg.baked
         expected = {item["vm"]: item for item in baked["school_targets"]}
         selected: list[tuple[CsvRow, str, str, str]] = []
 

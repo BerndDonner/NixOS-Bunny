@@ -14,7 +14,7 @@ from repo_common import assert_git_repo_root, git
 
 from .artifacts import image_artifacts, pair_state
 from .boot import single_boot_entry_script
-from .config import AppConfig, Repository, REPO_ROOT
+from .config import VmConfig, Repository, REPO_ROOT
 from .csv_model import CsvRow, validate_identities
 from .golden import require_clean_published_source
 from .private_devices import active_build_rows
@@ -358,7 +358,7 @@ def require_matching_mirror(origin: str, ref: str, local: str) -> None:
                            "Publish the source branch and wait for Forgejo to synchronize.")
 
 
-def _prepare_bundles(cfg: AppConfig, rows: list[CsvRow], temp_dir: Path):
+def _prepare_bundles(cfg: VmConfig, rows: list[CsvRow], temp_dir: Path):
     result = {}
     by_name = {}
     for course in sorted({row.raw["course"].strip() for row in rows}):
@@ -388,7 +388,7 @@ def _workspace(repos: list[Repository]) -> str:
     return json.dumps({"folders": [{"path": repo.name} for repo in repos if repo.setup != "learning-path"]})
 
 
-def _describe_row(cfg: AppConfig, row: CsvRow) -> None:
+def _describe_row(cfg: VmConfig, row: CsvRow) -> None:
     course = row.raw["course"].strip()
     student = row.raw["forgejo"].strip()
     artifacts = image_artifacts(row.vm)
@@ -404,7 +404,7 @@ def _describe_row(cfg: AppConfig, row: CsvRow) -> None:
         print(f"  final Nix : .#{row.vm}")
 
 
-def _system_identities(cfg: AppConfig, rows: list[CsvRow], revision: str) -> dict:
+def _system_identities(cfg: VmConfig, rows: list[CsvRow], revision: str) -> dict:
     targets = [row.vm + "-" + cfg.arch for row in rows]
     if cfg.mode == "lockdown":
         targets += [row.vm + "-prepare-" + cfg.arch for row in rows]
@@ -419,7 +419,17 @@ def _system_identities(cfg: AppConfig, rows: list[CsvRow], revision: str) -> dic
         cwd=REPO_ROOT, text=True))
 
 
-def _build_inputs(cfg: AppConfig, row: CsvRow, golden: dict, bundles: list, systems: dict, heads: dict) -> dict:
+def _provisioning_identities(root: Path = REPO_ROOT) -> dict[str, str]:
+    # Git blob identities of the actual host implementation; no custom hashing
+    # or global HEAD invalidation for documentation/config-only commits.
+    files = ("scripts/mct_vm/vm_build.py", "scripts/mct_vm/learning_path.py",
+             "scripts/mct_vm/boot.py", "scripts/mct_vm/runtime.py", "scripts/run-qemu.sh")
+    hashes = subprocess.check_output(["git", "-C", str(root), "hash-object", "--no-filters", *files],
+                                     text=True).splitlines()
+    return dict(zip(files, hashes, strict=True))
+
+
+def _build_inputs(cfg: VmConfig, row: CsvRow, golden: dict, bundles: list, systems: dict, heads: dict, provisioning: dict) -> dict:
     target = row.vm + "-" + cfg.arch
     selected_systems = {target: systems[target]}
     if cfg.mode == "lockdown":
@@ -428,6 +438,7 @@ def _build_inputs(cfg: AppConfig, row: CsvRow, golden: dict, bundles: list, syst
     return {
         "arch": cfg.arch, "mode": cfg.mode, "student": identity(row),
         "golden_generation": golden["generation"], "systems": selected_systems,
+        "provisioning": provisioning,
         "repositories": [
             {"name": name, "branch": _guest_branch(repo, row.raw["forgejo"].strip(), branch),
              "origin": repo.guest_origin(row.raw["forgejo"].strip()), "setup": repo.setup,
@@ -438,7 +449,7 @@ def _build_inputs(cfg: AppConfig, row: CsvRow, golden: dict, bundles: list, syst
     }
 
 
-def build_vms(cfg: AppConfig, *, password_provider=None) -> int:
+def build_vms(cfg: VmConfig, *, password_provider=None) -> int:
     classroom, lockdown = validate_identities(cfg)
     rows = active_build_rows(cfg, classroom if cfg.mode == "classroom" else lockdown)
     if not rows:
@@ -463,8 +474,9 @@ def build_vms(cfg: AppConfig, *, password_provider=None) -> int:
 
     check_ssh_port_free()
     golden = finalized_golden(cfg)
-    configuration_revision = require_clean_published_source(cfg, command="build-vms")
+    configuration_revision = require_clean_published_source(golden["bootstrap_repo"], command="build-vms")
     systems = _system_identities(cfg, rows, configuration_revision)
+    provisioning = _provisioning_identities()
     timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     run_log_dir = cfg.logs_dir / f"build-vms-{cfg.mode}-{cfg.arch}-{timestamp}"
     with tempfile.TemporaryDirectory(prefix="mct-vm-bundles-") as temp_name:
@@ -472,7 +484,7 @@ def build_vms(cfg: AppConfig, *, password_provider=None) -> int:
         heads = {bundle: sorted(subprocess.check_output(
             ["git", "bundle", "list-heads", str(bundle)], text=True).splitlines())
             for bundle in {entry[1] for entries in bundles.values() for entry in entries}}
-        inputs = {row.vm: _build_inputs(cfg, row, golden, bundles[row.raw["course"].strip()], systems, heads)
+        inputs = {row.vm: _build_inputs(cfg, row, golden, bundles[row.raw["course"].strip()], systems, heads, provisioning)
                   for row in rows}
         pending = []
         for row in rows:

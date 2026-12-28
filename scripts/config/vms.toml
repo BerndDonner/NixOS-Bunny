@@ -3,6 +3,10 @@
 mode = "classroom"
 golden = ["amd64/golden-26.11"]
 
+# Host-local locators, not baked image inputs. Defaults match Golden.
+[paths]
+vm_images_root = "~/VirtualMashines"
+
 [repositories.MCT-Lernpfad]
 path = "../MCT-Lernpfad"
 guest = { method = "git", origin = "https://forgejo.meisterk.de/Microcontrollertechnik/MCT-Lernpfad.git", checkout = "master", setup = "learning-path" }

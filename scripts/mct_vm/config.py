@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import re
-import json
 import tomllib
 from dataclasses import dataclass, fields, replace
 from pathlib import Path
@@ -12,8 +11,8 @@ from urllib.parse import urlsplit
 SCRIPTS_ROOT = Path(__file__).resolve().parents[1]
 REPO_ROOT = SCRIPTS_ROOT.parent
 CONFIG_DIR = SCRIPTS_ROOT / "config"
-CONFIG_PATH = CONFIG_DIR / "vms.toml"
-
+ROLLOUT_RUN_FIELDS = ("dry_run", "rollout_include", "rollout_exclude", "redeploy_even_if_current",
+                      "extra_diagnostics", "rollout_without_verification")
 
 @dataclass(frozen=True)
 class RunConfig:
@@ -31,7 +30,6 @@ class RunConfig:
         return [(f.name, getattr(self, f.name)) for f in fields(self)
                 if getattr(self, f.name) != f.default]
 
-
 @dataclass(frozen=True)
 class Repository:
     name: str
@@ -48,46 +46,10 @@ class Repository:
             return self.origin.replace("{student}", student)
         return self.origin
 
-
 @dataclass(frozen=True)
-class AppConfig:
-    mode: str
-    arch: str
-    vm_images_root: Path
-    logs_dir: Path
-    golden_image: Path
-    golden_vars: Path
-    browser_start_page: str
-    nixos_bunny_bootstrap_repo: str
-    preparation_host_key: Path
-    image_disk_size_gib: int
-    optimize_image_size: bool
+class Inventory:
     repositories: dict[str, Repository]
     deployment: dict[str, dict[str, tuple[str, ...]]]
-    forgejo_host: str
-    forgejo_exam_owner: str
-    classroom_prefix: str
-    lockdown_prefix: str
-    classroom_assignments: Path
-    lockdown_assignments: Path
-    rollout_staging_dir: Path | None
-    rollout_windows_vm_directory: str
-    rollout_windows_domain: str
-    run: RunConfig
-    golden_refs: tuple[str, ...] = ()
-
-    @property
-    def vm_images_dir(self) -> Path:
-        """Architecture-specific image directory below the configured root."""
-        return self.vm_images_root / self.arch
-
-    @property
-    def host_prefix(self) -> str:
-        return self.classroom_prefix if self.mode == "classroom" else self.lockdown_prefix
-
-    @property
-    def assignments_file(self) -> Path:
-        return self.classroom_assignments if self.mode == "classroom" else self.lockdown_assignments
 
     def selected_repositories(self, mode: str, course: str = "") -> tuple[Repository, ...]:
         groups = self.deployment[mode]
@@ -101,28 +63,28 @@ class AppConfig:
                 raise ValueError(f"[deployment.{mode}] {course}: exactly one {primary} repository required")
         return repos
 
-    def exam_repository(self, course: str) -> Repository:
-        return next(repo for repo in self.selected_repositories("lockdown", course)
-                    if repo.checkout == "source-branch")
 
-    def exam_source(self, course: str) -> Path:
-        return self.exam_repository(course).path
-
-    def exam_repo_name(self, course: str, student: str) -> str:
-        return urlsplit(self.exam_origin(course, student)).path.rsplit("/", 1)[-1].removesuffix(".git")
-
-    def exam_origin(self, course: str, student: str) -> str:
-        return self.exam_repository(course).guest_origin(student)
+@dataclass(frozen=True)
+class ImageConfig:
+    arch: str
+    vm_images_root: Path
+    logs_dir: Path
+    golden_image: Path
+    golden_vars: Path
+    preparation_host_key: Path
+    run: RunConfig
 
     @property
-    def private_devices_file(self) -> Path:
-        return CONFIG_DIR / "private-devices.csv"
+    def provisioning_public_key(self) -> Path:
+        return REPO_ROOT / "assets" / "ssh" / "mct-vm-setup.pub"
 
     @property
-    def build_selection_file(self) -> Path:
-        if self.mode == "classroom" and self.arch == "arm64":
-            return self.private_devices_file
-        return self.assignments_file
+    def vm_images_dir(self) -> Path:
+        return self.vm_images_root / self.arch
+
+    @property
+    def vm_artifacts_dir(self) -> Path:
+        return self.vm_images_dir / self.golden_image.stem
 
     @property
     def nix_system(self) -> str:
@@ -164,38 +126,94 @@ class AppConfig:
     def golden_finalized_vars(self) -> Path:
         return self._vars_for(self.golden_finalized_image)
 
+
+@dataclass(frozen=True)
+class GoldenConfig(ImageConfig, Inventory):
+    browser_start_page: str
+    nixos_bunny_bootstrap_repo: str
+    image_disk_size_gib: int
+    optimize_image_size: bool
+
+@dataclass(frozen=True)
+class VmConfig(ImageConfig, Inventory):
+    mode: str
+    forgejo_host: str
+    forgejo_exam_owner: str
+    classroom_prefix: str
+    lockdown_prefix: str
+    classroom_assignments: Path
+    lockdown_assignments: Path
+    golden_refs: tuple[str, ...]
+
     @property
-    def vm_artifacts_dir(self) -> Path:
-        """Derived per-VM artifacts for the active golden lineage."""
-        return self.vm_artifacts_dir_for(self.arch)
+    def host_prefix(self) -> str:
+        return self.classroom_prefix if self.mode == "classroom" else self.lockdown_prefix
 
-    def vm_artifacts_dir_for(self, arch: str) -> Path:
-        if self.golden_refs:
-            refs = [ref for ref in self.golden_refs if ref.startswith(arch + "/")]
-            if len(refs) != 1:
-                raise ValueError(f"Select exactly one {arch} Golden lineage in vms.toml")
-            return self.vm_images_root / refs[0]
-        return self.vm_images_root / arch / self.golden_image.stem
+    @property
+    def assignments_file(self) -> Path:
+        return self.classroom_assignments if self.mode == "classroom" else self.lockdown_assignments
 
-    def for_lineage(self, ref: str) -> AppConfig:
-        arch = ref.split("/")[0]
+    def exam_repository(self, course: str) -> Repository:
+        return next(repo for repo in self.selected_repositories("lockdown", course)
+                    if repo.checkout == "source-branch")
+
+    def exam_source(self, course: str) -> Path:
+        return self.exam_repository(course).path
+
+    def exam_repo_name(self, course: str, student: str) -> str:
+        return urlsplit(self.exam_origin(course, student)).path.rsplit("/", 1)[-1].removesuffix(".git")
+
+    def exam_origin(self, course: str, student: str) -> str:
+        return self.exam_repository(course).guest_origin(student)
+
+    @property
+    def private_devices_file(self) -> Path:
+        return CONFIG_DIR / "private-devices.csv"
+
+    @property
+    def build_selection_file(self) -> Path:
+        if self.mode == "classroom" and self.arch == "arm64":
+            return self.private_devices_file
+        return self.assignments_file
+
+    def for_lineage(self, ref: str) -> VmConfig:
         image = self.vm_images_root / (ref + ".qcow2")
-        return replace(self, arch=arch, golden_image=image, golden_vars=self._vars_for(image))
+        return replace(self, arch=ref.split("/")[0], golden_image=image, golden_vars=self._vars_for(image))
 
+@dataclass(frozen=True)
+class RolloutSettings:
+    rollout_windows_vm_directory: str
+    rollout_windows_domain: str
+    run: RunConfig
+
+@dataclass(frozen=True)
+class StageConfig(RolloutSettings):
+    rollout_staging_dir: Path
+    sources: tuple[Path, ...]
+
+@dataclass(frozen=True)
+class RolloutConfig(RolloutSettings):
+    mode: str
+    host_prefix: str
+    assignments_file: Path
+    logs_dir: Path
+    baked: dict
 
     @property
-    def rollout_staging_source_dir(self) -> Path:
-        """School staging always uses the amd64 golden lineage."""
-        return self.vm_artifacts_dir_for("amd64")
+    def arch(self) -> str:
+        return "amd64"
 
     @property
     def rollout_prepared_images_dir(self) -> Path:
-        """School images beside the deployment scripts on the staged SSD."""
         return REPO_ROOT / "images"
 
-    @property
-    def provisioning_public_key(self) -> Path:
-        return REPO_ROOT / "assets" / "ssh" / "mct-vm-setup.pub"
+
+def combine_inventory(golden: GoldenConfig, vms: VmConfig) -> Inventory:
+    repos = {**golden.repositories, **vms.repositories}
+    if (len(repos) != len(golden.repositories) + len(vms.repositories)
+            or len({repo.path for repo in repos.values()}) != len(repos)):
+        raise ValueError("Duplicate repository name/path across Golden and VM inventories")
+    return Inventory(repos, {**golden.deployment, **vms.deployment})
 
 
 def _table(data: dict[str, Any], name: str, allowed: set[str]) -> dict[str, Any]:
@@ -259,7 +277,7 @@ def _path(value: str, *, base: Path = REPO_ROOT) -> Path:
     return p.resolve()
 
 
-def _parse_repositories(data: dict[str, Any], host: str, owner: str):
+def _parse_repositories(data: dict[str, Any], host: str, owner: str, modes: tuple[str, ...]):
     raw = data.get("repositories")
     if not isinstance(raw, dict):
         raise ValueError("[repositories] must be a table")
@@ -279,7 +297,7 @@ def _parse_repositories(data: dict[str, Any], host: str, owner: str):
         origin = _optional_str(guest, "origin", section)
         checkout = _optional_str(guest, "checkout", section)
         setup = _optional_str(guest, "setup", section)
-        if method == "git":
+        if method == "git" and "golden" not in modes:
             if name in {"NixOS-Bunny", "reference"}:
                 raise ValueError(f"Reserved guest repository name: {name}")
             parsed = urlsplit(origin)
@@ -304,16 +322,16 @@ def _parse_repositories(data: dict[str, Any], host: str, owner: str):
                 raise ValueError("learning-path profile requires MCT-Lernpfad as repository name")
             if "destination" in guest:
                 raise ValueError(f"[{section}.guest] Git destination is the registry name")
-        elif method == "overlay":
+        elif method == "overlay" and modes == ("golden",):
             if origin or checkout or setup or guest.get("destination", "~") != "~":
                 raise ValueError(f"[{section}.guest] overlay supports only destination = '~'")
         elif guest:
             raise ValueError(f"[{section}.guest] method must be git or overlay")
         repos[name] = Repository(name, path, method, origin, checkout, setup)
 
-    raw_deploy = _table(data, "deployment", {"golden", "classroom", "lockdown"})
+    raw_deploy = _table(data, "deployment", set(modes))
     deployment = {}
-    for mode in ("golden", "classroom", "lockdown"):
+    for mode in modes:
         groups = raw_deploy.get(mode, {})
         if not isinstance(groups, dict):
             raise ValueError(f"[deployment.{mode}] must be a table")
@@ -340,190 +358,122 @@ def _read_toml(path: Path) -> dict[str, Any]:
         return tomllib.load(f)
 
 
-def load_config(path: Path = CONFIG_PATH, *, phase: str = "all") -> AppConfig:
-    directory = path.parent
-    if phase == "staged":
-        return _load_staged(directory)
-    g = _read_toml(directory / "golden.toml")
-    v = _read_toml(directory / "vms.toml")
-    r = _read_toml(directory / "rollout.toml")
-    for name, section, allowed in (
-        ("golden", g, {"workflow", "paths", "golden_image", "provisioning", "images", "repositories", "deployment", "run"}),
-        ("vms", v, {"workflow", "repositories", "deployment", "classroom", "forgejo", "lockdown", "run"}),
-        ("rollout", r, {"rollout", "run"}),
-    ):
-        unknown = set(section) - allowed
-        if unknown:
-            raise ValueError(f"{name}.toml: unknown sections: {sorted(unknown)}")
-    _table(g, "workflow", {"arch"})
-    _table(v, "workflow", {"mode", "golden"})
-    refs = _string_list(v["workflow"], "golden", "workflow", ())
+def _section_file(directory: Path, name: str, allowed: set[str]) -> dict:
+    data = _read_toml(directory / name)
+    unknown = set(data) - allowed
+    if unknown:
+        raise ValueError(f"{name}: unknown sections: {sorted(unknown)}")
+    return data
+
+
+def _run(data: dict, *allowed: str) -> RunConfig:
+    controls = _table(data, "run", set(allowed))
+    return RunConfig(**{
+        f.name: (_bool if isinstance(f.default, bool) else _string_list)(
+            controls, f.name, "run", f.default)
+        for f in fields(RunConfig) if f.name in controls
+    })
+
+
+def _host(data: dict, arch: str, name: str, run: RunConfig) -> dict:
+    paths = _table(data, "paths", {"vm_images_root", "logs_dir"})
+    provisioning = _table(data, "provisioning", {"nixos_bunny_bootstrap_repo", "preparation_host_key"}
+                          if "golden_image" in data else {"preparation_host_key"})
+    root = _path(_optional_str(paths, "vm_images_root", "paths", "~/VirtualMashines"))
+    image = root / arch / name
+    return dict(arch=arch, vm_images_root=root, golden_image=image, golden_vars=image.with_suffix(".OVMF_VARS.fd"),
+                logs_dir=_path(_optional_str(paths, "logs_dir", "paths", "logs")),
+                preparation_host_key=_path(_optional_str(provisioning, "preparation_host_key", "provisioning", "~/.ssh/mct-vm-setup")),
+                run=run)
+
+
+def load_golden(directory: Path = CONFIG_DIR) -> GoldenConfig:
+    data = _section_file(directory, "golden.toml", {"workflow", "paths", "golden_image", "provisioning",
+                                                    "images", "repositories", "deployment", "run"})
+    arch = _required_str(_table(data, "workflow", {"arch"}), "arch", "workflow")
+    if arch not in {"amd64", "arm64"}:
+        raise ValueError("golden.toml: arch must be amd64 or arm64")
+    golden = _table(data, "golden_image", {"file", "browser_start_page"})
+    name = _required_str(golden, "file", "golden_image")
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*\.qcow2", name):
+        raise ValueError("configuration: Golden must be a QCOW2 filename, not a path")
+    images = _table(data, "images", {"disk_size_gib", "optimize_image_size"})
+    repos, deployment = _parse_repositories(data, "", "", ("golden",))
+    return GoldenConfig(**_host(data, arch, name, _run(data, "dry_run", "keep_failed_vm_running")),
+                        repositories=repos, deployment=deployment,
+                        browser_start_page=_required_str(golden, "browser_start_page", "golden_image"),
+                        nixos_bunny_bootstrap_repo=_required_str(data["provisioning"], "nixos_bunny_bootstrap_repo", "provisioning"),
+                        image_disk_size_gib=_positive_int(images, "disk_size_gib", "images"),
+                        optimize_image_size=_bool(images, "optimize_image_size", "images", True))
+
+
+def load_vms(directory: Path = CONFIG_DIR) -> VmConfig:
+    data = _section_file(directory, "vms.toml", {"workflow", "paths", "provisioning", "repositories", "deployment",
+                                                 "classroom", "forgejo", "lockdown", "run"})
+    workflow = _table(data, "workflow", {"mode", "golden"})
+    mode = _required_str(workflow, "mode", "workflow")
+    if mode not in {"classroom", "lockdown"}:
+        raise ValueError("vms.toml: mode must be classroom or lockdown")
+    refs = _string_list(workflow, "golden", "workflow", ())
     if not refs or any(not re.fullmatch(r"(amd64|arm64)/[A-Za-z0-9][A-Za-z0-9_.-]*", ref)
                        or ref.endswith(".qcow2") for ref in refs):
         raise ValueError("vms.toml: select Golden lineages as amd64/name or arm64/name")
     if len({ref.split("/")[0] for ref in refs}) != len(refs):
         raise ValueError("vms.toml: select at most one Golden per architecture")
-    if set(g.get("repositories", {})) & set(v.get("repositories", {})):
-        raise ValueError("Repository names must be unique across Golden and VM configs")
-    run_g = _table(g, "run", {"dry_run", "keep_failed_vm_running"})
-    run_v = _table(v, "run", {"dry_run", "keep_failed_vm_running", "vms_include", "vms_exclude"})
-    run_r = _table(r, "run", {"dry_run", "rollout_include", "rollout_exclude", "redeploy_even_if_current",
-                              "extra_diagnostics", "rollout_without_verification"})
-    for controls in (run_g, run_v, run_r):
-        for f in fields(RunConfig):
-            if f.name in controls:
-                (_bool if isinstance(f.default, bool) else _string_list)(controls, f.name, "run", f.default)
-    run = {**run_g, **run_v, **run_r}
-    if phase == "all":
-        run.update(dry_run=any(c.get("dry_run", False) for c in (run_g, run_v, run_r)))
-    if phase in ("golden", "vms"):
-        controls = run_g if phase == "golden" else run_v
-        run.update(dry_run=controls.get("dry_run", False),
-                   keep_failed_vm_running=controls.get("keep_failed_vm_running", False))
-    if phase == "rollout":
-        run.update(dry_run=run_r.get("dry_run", False))
-    data = {**g, **v, **r, "workflow": {"arch": g["workflow"]["arch"], "mode": v["workflow"]["mode"]},
-            "repositories": {**g["repositories"], **v["repositories"]},
-            "deployment": {**g["deployment"], **v["deployment"]}, "run": run}
-    allowed_sections = {"workflow", "paths", "golden_image", "provisioning", "images", "repositories", "deployment", "classroom", "forgejo", "lockdown", "rollout", "run"}
-    unknown_sections = sorted(set(data) - allowed_sections)
-    if unknown_sections:
-        raise ValueError(f"configuration: unknown section(s): {', '.join(unknown_sections)}")
-
-    workflow = _table(data, "workflow", {"mode", "arch"})
-    paths = _table(data, "paths", {"vm_images_root", "logs_dir"})
-    golden = _table(
-        data,
-        "golden_image",
-        {"file", "browser_start_page"},
-    )
-    provisioning = _table(
-        data,
-        "provisioning",
-        {"nixos_bunny_bootstrap_repo", "preparation_host_key"},
-    )
-    images = _table(data, "images", {"disk_size_gib", "optimize_image_size"})
-    classroom = _table(data, "classroom", {"host_prefix", "assignments"})
     forgejo = _table(data, "forgejo", {"host", "exam_owner"})
-    lockdown = _table(data, "lockdown", {"host_prefix", "assignments"})
-    rollout = _table(
-        data,
-        "rollout",
-        {"staging_dir", "windows_vm_directory", "windows_domain"},
-    )
-    run_fields = fields(RunConfig)
-    run = _table(data, "run", {f.name for f in run_fields})
-
-    mode = _required_str(workflow, "mode", "workflow").lower()
-    if mode not in {"classroom", "lockdown"}:
-        raise ValueError("configuration: [workflow].mode must be 'classroom' or 'lockdown'")
-
-    arch = _required_str(workflow, "arch", "workflow").lower()
-    if arch not in {"amd64", "arm64"}:
-        raise ValueError("configuration: [workflow].arch must be 'amd64' or 'arm64'")
-
-    vm_images_root = _path(_required_str(paths, "vm_images_root", "paths"))
-    vm_images_dir = vm_images_root / arch
-    logs_dir = _path(_required_str(paths, "logs_dir", "paths"))
-
-    golden_name = _required_str(golden, "file", "golden_image")
-    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*\.qcow2", golden_name):
-        raise ValueError("configuration: Golden must be a filename, not a path")
-    golden_path = vm_images_dir / golden_name
-    if golden_path.suffix != ".qcow2":
-        raise ValueError("configuration: [golden_image].file must name a .qcow2 image")
-    golden_vars = golden_path.with_suffix(".OVMF_VARS.fd")
-
-    forgejo_host = _required_str(forgejo, "host", "forgejo")
-    forgejo_owner = _required_str(forgejo, "exam_owner", "forgejo")
-    repositories, deployment = _parse_repositories(data, forgejo_host, forgejo_owner)
-
-    staging_raw = _optional_str(rollout, "staging_dir", "rollout")
-    classroom_prefix = _required_str(classroom, "host_prefix", "classroom")
-    lockdown_prefix = _required_str(lockdown, "host_prefix", "lockdown")
-    for prefix in (classroom_prefix, lockdown_prefix):
-        if not re.fullmatch(r"[a-z][a-z0-9-]{0,60}", prefix):
-            raise ValueError(f"Invalid host prefix: {prefix!r}")
-    if classroom_prefix == lockdown_prefix:
-        raise ValueError("Classroom and lockdown host prefixes must differ")
-    classroom_assignments = _path(_required_str(classroom, "assignments", "classroom"), base=path.parent)
-    lockdown_assignments = _path(_required_str(lockdown, "assignments", "lockdown"), base=path.parent)
-
-    result = AppConfig(
-        mode=mode,
-        arch=arch,
-        vm_images_root=vm_images_root,
-        logs_dir=logs_dir,
-        golden_image=golden_path,
-        golden_vars=golden_vars,
-        browser_start_page=_required_str(golden, "browser_start_page", "golden_image"),
-        nixos_bunny_bootstrap_repo=_required_str(
-            provisioning, "nixos_bunny_bootstrap_repo", "provisioning"
-        ),
-        preparation_host_key=_path(
-            _required_str(provisioning, "preparation_host_key", "provisioning")
-        ),
-        image_disk_size_gib=_positive_int(images, "disk_size_gib", "images"),
-        optimize_image_size=_bool(images, "optimize_image_size", "images", True),
-        repositories=repositories,
-        deployment=deployment,
-        forgejo_host=forgejo_host,
-        forgejo_exam_owner=forgejo_owner,
-        classroom_prefix=classroom_prefix,
-        lockdown_prefix=lockdown_prefix,
-        classroom_assignments=classroom_assignments,
-        lockdown_assignments=lockdown_assignments,
-        rollout_staging_dir=_path(staging_raw) if staging_raw else None,
-        rollout_windows_vm_directory=_required_str(
-            rollout, "windows_vm_directory", "rollout"
-        ),
-        rollout_windows_domain=_required_str(rollout, "windows_domain", "rollout"),
-        golden_refs=refs if phase in ("vms", "rollout") else (),
-        run=RunConfig(**{
-            f.name: (_bool if isinstance(f.default, bool) else _string_list)(
-                run, f.name, "run", f.default)
-            for f in run_fields
-        }),
-    )
-
-    for mode in ("classroom", "lockdown"):
-        for course in result.deployment[mode]:
-            if course != "shared":
-                result.selected_repositories(mode, course)
-    if phase == "vms":
-        result = result.for_lineage(refs[0])
-    return result
-
-
-def _load_staged(directory: Path) -> AppConfig:
-    raw = _read_toml(directory / "rollout.toml")
-    if set(raw) - {"rollout", "run"}:
-        raise ValueError("Invalid staged rollout.toml sections")
-    rollout = _table(raw, "rollout", {"staging_dir", "windows_vm_directory", "windows_domain"})
-    run = _table(raw, "run", {"dry_run", "rollout_include", "rollout_exclude",
-                             "redeploy_even_if_current", "extra_diagnostics", "rollout_without_verification"})
-    baked = json.loads((directory / "rollout-state.json").read_text(encoding="utf-8"))
-    mode = baked["mode"]
-    if mode not in ("classroom", "lockdown"):
-        raise ValueError("Invalid staged mode")
-    prefixes = [baked[k] for k in ("classroom_prefix", "lockdown_prefix")]
+    host = _required_str(forgejo, "host", "forgejo")
+    owner = _required_str(forgejo, "exam_owner", "forgejo")
+    repos, deployment = _parse_repositories(data, host, owner, ("classroom", "lockdown"))
+    tables = [_table(data, mode, {"host_prefix", "assignments"}) for mode in ("classroom", "lockdown")]
+    prefixes = [_required_str(t, "host_prefix", "classroom/lockdown") for t in tables]
     if len(set(prefixes)) != 2 or any(not re.fullmatch(r"[a-z][a-z0-9-]{0,60}", v) for v in prefixes):
-        raise ValueError("Invalid staged VM prefixes")
-    if (baked["windows_domain"] != rollout["windows_domain"]
-            or baked["windows_root"] != rollout["windows_vm_directory"]):
+        raise ValueError("Invalid or identical VM prefixes")
+    assignments = [_path(_required_str(t, "assignments", "classroom/lockdown"), base=directory) for t in tables]
+    arch, name = refs[0].split("/")
+    cfg = VmConfig(**_host(data, arch, name + ".qcow2", _run(data, "dry_run", "keep_failed_vm_running", "vms_include", "vms_exclude")),
+                   mode=mode, forgejo_host=host, forgejo_exam_owner=owner, repositories=repos, deployment=deployment,
+                   classroom_prefix=prefixes[0], lockdown_prefix=prefixes[1], classroom_assignments=assignments[0],
+                   lockdown_assignments=assignments[1], golden_refs=refs)
+    for mode, groups in deployment.items():
+        for course in groups.keys() - {"shared"}:
+            cfg.selected_repositories(mode, course)
+    return cfg
+
+
+def _rollout_settings(directory: Path) -> tuple[dict, dict]:
+    data = _section_file(directory, "rollout.toml", {"rollout", "run"})
+    rollout = _table(data, "rollout", {"staging_dir", "sources", "windows_vm_directory", "windows_domain"})
+    return rollout, dict(rollout_windows_vm_directory=_required_str(rollout, "windows_vm_directory", "rollout"),
+                         rollout_windows_domain=_required_str(rollout, "windows_domain", "rollout"),
+                         run=_run(data, *ROLLOUT_RUN_FIELDS))
+
+
+def load_stage(directory: Path = CONFIG_DIR) -> StageConfig:
+    rollout, settings = _rollout_settings(directory)
+    sources = tuple(_path(p) for p in _string_list(rollout, "sources", "rollout", ()))
+    if not sources or len(set(sources)) != len(sources):
+        raise ValueError("rollout.toml: select distinct exported rollout manifests")
+    return StageConfig(**settings, sources=sources,
+                       rollout_staging_dir=_path(_required_str(rollout, "staging_dir", "rollout")))
+
+
+def load_staged(directory: Path = CONFIG_DIR) -> RolloutConfig:
+    from .provenance import read_record
+    rollout, settings = _rollout_settings(directory)
+    if "sources" in rollout or "staging_dir" in rollout:
+        raise ValueError("Rollout requires a completed staged SSD, not preparation settings")
+    baked = read_record(directory / "rollout-state.json")
+    mode, prefix = baked["mode"], baked["host_prefix"]
+    if mode not in ("classroom", "lockdown") or not re.fullmatch(r"[a-z][a-z0-9-]{0,60}", prefix):
+        raise ValueError("Invalid baked rollout mode or prefix")
+    if (baked["windows_domain"] != rollout["windows_domain"] or baked["windows_root"] != rollout["windows_vm_directory"]):
         raise ValueError("Staged Windows domain/root cannot be changed after staging")
-    root = directory.parent.parent
-    # Preparation-only values are intentionally unavailable on the SSD.
-    return AppConfig(mode, "amd64", root, root / "logs", root / "unused.qcow2",
-                     root / "unused.fd", "", "", root / "unused", 0, False, {}, {},
-                     "", "", *prefixes, directory / "rollout-bunny.csv", directory / "rollout-sharky.csv",
-                     None, _required_str(rollout, "windows_vm_directory", "rollout"),
-                     _required_str(rollout, "windows_domain", "rollout"),
-                     RunConfig(**{f.name: (_bool if isinstance(f.default, bool) else _string_list)(
-                         run, f.name, "run", f.default) for f in fields(RunConfig)}))
+    return RolloutConfig(**settings, mode=mode, host_prefix=prefix, baked=baked,
+                         assignments_file=directory / ("rollout-bunny.csv" if mode == "classroom" else "rollout-sharky.csv"),
+                         logs_dir=directory.parent.parent / "logs")
 
 
-def print_run_controls(cfg: AppConfig) -> None:
+def print_run_controls(cfg) -> None:
     changed = cfg.run.non_default_items()
     if not changed:
         return
