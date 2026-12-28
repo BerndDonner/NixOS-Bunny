@@ -146,8 +146,9 @@ Bei Fragen zur Systemkonfiguration von `kitty` kannst du die vollständige NixOS
   geplanten Ziel-PC; Zielversuche vor Remote-Aktion protokollieren. Kein
   automatisches Ersetzen vorhandener Sharky-Disks. Cleanup aller ursprünglichen
   und versuchten Ziele, nicht der Pilot-Auswahl; fremde Marker ablehnen.
-- Die neue Patchserie benötigt noch echte Nix-Evaluation, einen AMD64-
-  Lifecycle-/Golden-Pilot sowie Windows-ACL-/Cleanup-Abnahme. Tests bündeln.
+- Nix-Evaluation und AMD64-Lifecycle sind für die finale Patchserie bestanden
+  (siehe unten). Regulärer Golden-/VM-Pilot und Windows-ACL-/Cleanup-Abnahme
+  bleiben offen. Tests bündeln.
 
 
 ## Final stage boundaries and publication
@@ -171,6 +172,20 @@ Bei Fragen zur Systemkonfiguration von `kitty` kannst du die vollständige NixOS
   partial publication with matching exam marker, never classroom markers,
   requires explicit confirmation and refuses unknown/uncertain state.
 - No migration for previous receipts or rollout formats. Test using a new
-  export selection and dedicated SSD directory. Real Nix evaluation and Windows
-  PowerShell/NTFS/VMware acceptance remain mandatory; Linux mocks are not a
-  substitute. Bundle practical tests.
+  export selection and dedicated SSD directory.
+- Teststand 28.12.2026, Code-Stand `70d28de`: 114 lokale Python-Tests und
+  Bash-Syntaxprüfungen erfolgreich. Auf kitty alle sechs Image-Derivationen
+  erfolgreich evaluiert, unverändert gegenüber dem bisherigen Stand.
+  AMD64-Lifecycle inklusive neuem Golden-only-Selektor, vier Bootvorgängen,
+  Golden -> Bunny, Rebuild, Home Manager, Generationsbereinigung, GC und
+  Kaltstart erfolgreich (122,488 s für den kombinierten Testlauf).
+  Bootctl akzeptierte die Versionszeichenkette trotz Warnung; keine
+  fehlgeschlagenen Units. ARM64 auf diesem Stand evaluiert, nicht erneut
+  gebootet. Keine Wiederholung isolierter VM-Tests ohne relevante Änderung.
+- Feature-Freeze: keine weiteren geplanten Architektur- oder Featureänderungen
+  vor dem regulären Halbjahreseinsatz. Notwendige Fehlerkorrekturen nach
+  Abnahme bleiben möglich. Regulärer Golden/VM/Export/SSD-Workflow sowie
+  Windows PowerShell/NTFS/VMware, insbesondere Sharky-Löschung und
+  unterbrochene Publikation, müssen praktisch abgenommen werden.
+  Linux-Mocks ersetzen diese Abnahme nicht. Native ARM64-Hardware/USB
+  weiterhin ungetestet. Tests bündeln.

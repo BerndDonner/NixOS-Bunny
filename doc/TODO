@@ -63,9 +63,12 @@ Remaining deployment acceptance (separate from the disposable lifecycle tests):
 - [x] Bake Golden, VM and export provenance; fail closed on missing/mismatched receipts.
 - [x] Protect active Sharky disks, journal target attempts, clean the whole exam stage.
 - [x] Check SSD free space before mutating the completed medium.
-- [ ] Evaluate all six image derivations on kitty, run bundled lifecycle tests on
-  both architectures when practical. New Golden lineage and regular Bunny /
-  Sharky pilot with stage/Windows cleanup acceptance before semester use.
+- [x] Evaluate all six image derivations on kitty; final AMD64 lifecycle passed
+  (see final architecture correction).
+- [ ] New Golden lineage and regular Bunny / Sharky pilot with stage/Windows
+  cleanup acceptance before semester use. Final ARM64 evaluation passed;
+  repeat the ARM64 lifecycle only if a relevant change or a practical need
+  warrants it.
 
 
 ## Final architecture correction
@@ -76,7 +79,12 @@ Remaining deployment acceptance (separate from the disposable lifecycle tests):
 - [x] Eliminate repeated local export/source SHA256 scans.
 - [x] Persist a protected exam-specific marker before publishing a disk;
   cleanup also accepts an interrupted administrator-only exam publication.
-- [ ] Run six-image Nix evaluation and the AMD64 lifecycle test on kitty;
-  run regular Golden/VM/export/stage and a Windows pilot, including
-  interrupted exam publication cleanup under actual NTFS ACLs. ARM64 native
-  hardware remains untested. Do not repeat manual per-boot shell probes.
+- [x] 28.12.2026, `70d28de`: 114 local Python tests, Bash syntax checks, all
+  six unchanged image derivations on kitty and the complete AMD64 four-boot
+  lifecycle passed (122.488 s combined); no failed units. ARM64 evaluated,
+  not booted again on this code revision.
+- [ ] Regular Golden/VM/export/stage and a Windows pilot, including interrupted
+  exam publication cleanup under actual NTFS ACLs. Native ARM64 hardware/USB
+  remains untested. Do not repeat manual per-boot shell probes.
+- Feature freeze after merge: operational acceptance and necessary bug fixes
+  only; defer further architecture/features until practical experience.
