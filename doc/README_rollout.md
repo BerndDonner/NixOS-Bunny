@@ -1,6 +1,6 @@
 # VM Rollout
 
-The integrated rollout is driven by `scripts/config/config.toml`; there are no
+The integrated rollout is driven by `scripts/config/rollout.toml`; there are no
 rollout command-line options.
 
 ## 1. Build deployment artifacts on NixOS
@@ -31,7 +31,7 @@ bunny12.qcow2.zst.sha256
 The SHA256 sidecar always verifies the compressed `.zst` file.
 
 The conversion uses temporary `.building.vmdk` / `.building.vmdk.zst` files.
-The final image plus a valid sidecar is the success state; a later normal run
+The final image plus a matching checksum and VM provenance record is the success state; a later normal run
 skips it. To deliberately regenerate these artifacts use:
 
 ```text
@@ -60,8 +60,7 @@ regardless of the current build architecture. `check-config` reports these
 school staging paths. On the staged SSD, `rollout` derives the image source
 from the directory containing the deployment tree; it always uses its root
 `images/` directory. There is no `images/` directory needed in the development
-repository and no separate configuration key for this path. When updating an
-older rollout medium, restage it so that its scripts and configuration match.
+repository and no separate configuration key for this path. Use a fresh dedicated directory for each rollout; an older rollout medium is not migrated.
 In classroom mode, `private-devices.csv` is resolved against the classroom
 assignments and a self-contained `private/` tree is staged with the required
 amd64/arm64 artifacts for the same selected students. Every selected artifact
@@ -73,7 +72,7 @@ must exist and pass its checksum before the SSD is modified.
 
 The staged directory contains only the explicitly listed deployment tooling,
 rollout/cleanup documentation, root `images/`, `scripts/tools/zstd.exe`, and
-both decrypted rollout CSVs. Use a clean dedicated directory; unexpected old
+the active mode's decrypted CSV and baked rollout state. Use a clean dedicated directory; unexpected old
 root/image entries are rejected, not removed automatically. The managed
 `doc/`, `scripts/`, `images/` and `private/` contents are replaced; `logs/` is kept. In classroom mode it also contains `private/manifest.csv`,
 `private/images/{amd64,arm64}/` and one `students/<forgejo>-<bunnyXX>/INFO.txt`
@@ -98,8 +97,7 @@ Before contacting any classroom PC, rollout requires `ROLLOUT-STAGED.txt`
 with matching mode, architecture, image count and exact staged VM names. The
 image directory must contain exactly the recorded image/sidecar pairs. The
 rollout selection must be a subset of that set. An incomplete or interrupted
-stage is rejected, including in emergency and dry-run modes. An older marker
-without the VM list requires a fresh stage. Selected sidecars are parsed before
+stage is rejected, including in emergency and dry-run modes. Older formats are rejected; use a new stage. Selected sidecars are parsed before
 deployment; the normal remote checksum verification is unchanged. A PC that
 fails the reachability check is an error.
 
@@ -164,16 +162,19 @@ not establish that the real NTFS ACLs or VMware access are correct.
 ## Remove deployed exam VMs after verified submission
 
 Run from the original staged SSD on the elevated Windows teacher PC. First
-verify **every** selected student's complete submission in Forgejo, revoke
-student repository access, fully power off the selected VMs (not suspend),
+verify **every** staged student's complete submission in Forgejo, revoke
+student repository access, fully power off all exam VMs (not suspend),
 close VMware, log off student sessions, and ensure no concurrent rollout or
 access to the VM directories. An external VMX may hold suspend state that
 cannot be detected by inspecting the disk.
 
-Set `[workflow].mode = "lockdown"`, `arch = "amd64"` and select the original
-deployed PC/VM pairs using `[run].rollout_include` / `rollout_exclude`. Compare
-these pairs with the original rollout logs if the mapping or selection was
-changed. The staged CSV, completion marker and image set must still match.
+The mode and architecture are baked at staging. Cleanup uses
+the complete original staged set and all attempted PC mappings from
+`logs/rollout-targets.jsonl`, regardless of current pilot selection.
+The medium cannot be restaged after a rollout attempt; choose a fresh
+directory for each rollout. Cleanup checks the expected image SHA and SID
+against the protected verified or emergency-unverified deployment marker.
+Unknown or mismatched published disks are never deleted.
 This command never operates in classroom mode.
 
 First set `[run].dry_run = true` and run:
@@ -188,7 +189,7 @@ it does not modify the remote computers. Review its output and log. Change
 `DELETE EXAM VMS` to confirm permanent deletion. Do not confirm until all
 submissions are verified.
 
-For each selected PC the command removes only:
+For each originally staged or recorded target the command removes only:
 
 - `C:\MCT_VMS\sharkyXX\sharkyXX.vmdk` and the whole empty VM directory;
 - `C:\MCT_VMS\staging\sharkyXX`, including the compressed VMDK.ZST,
@@ -204,11 +205,14 @@ repositories. Other VMX/profile files must be removed separately by students.
 A VM with unexpected ACLs, reparse points, hardlinks, lock/snapshot/extra
 files, an open disk, a pending SYSTEM task, or interrupted publication
 directories is **not** forcibly cleaned. Inspect and resolve the problem
-before retrying. The command continues with other selected targets and
+before retrying. The command continues with other staged or recorded targets and
 returns nonzero if any fail. Absent VM/staging directories on an accessible
 host are already clean. Inspect the `logs/cleanup-rollout-*.log` audit for
 actual deletions or failures; an interrupted run may have partially removed
 a VM. Do not remove a pending-task guard unless Task Scheduler confirms that
 the task is retired. The Linux unit tests do not replace acceptance testing
 on a Windows teacher PC: inspect in dry run first, then test one shutdown VM
-before selecting the rest.
+before scheduling the actual exam rollout. The cleanup command deliberately ignores rollout filters.
+
+Staging checks free space conservatively before invalidating an existing medium.
+Existing exam VMs are not overwritten, including forced/emergency redeployment.

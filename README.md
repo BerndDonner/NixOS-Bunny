@@ -22,7 +22,9 @@ Lockdown repositories need only the ordinary Git author identity.
 
 The flake exposes generic `golden`, classroom and lockdown configurations for
 the configured prefixes and IDs 00–99. No per-student host files are generated.
-`sudo nixos-rebuild switch` continues to select the current hostname.
+Rebuild with an explicit architecture: `sudo nixos-rebuild switch --flake .#golden-amd64`
+(or `golden-arm64`, `bunny00-amd64`, etc.). An unqualified hostname
+selector deliberately fails with a hint instead of guessing the architecture.
 
 ## Safe Git defaults
 
@@ -75,7 +77,8 @@ over them. Keep their local branches, remotes, uncommitted changes and reflogs.
 For MCT-Lernpfad, retain the existing GitHub checkout and retire the old mirror
 only after reviewing its local changes and confirming its refs are preserved.
 
-`scripts/config/config.toml` is the single semester inventory. Each
+`scripts/config/golden.toml` contains the Golden overlay inventory;
+`scripts/config/vms.toml` contains the course and teacher repository inventory. Each
 `[repositories.<name>]` defines the local `path` (relative to NixOS-Bunny,
 or absolute). A missing `guest` table means teacher-only. For example:
 
@@ -214,7 +217,7 @@ authorized key       assets/ssh/mct-vm-setup.pub
 The public setup key is versioned as `assets/ssh/mct-vm-setup.pub` and Nix
 builds exactly that key into Bunny. The private half is never stored in the
 repository; its preparation-host path comes from
-`[provisioning].preparation_host_key` in `scripts/config/config.toml` (normally
+`[provisioning].preparation_host_key` in `scripts/config/golden.toml` (normally
 `~/.ssh/mct-vm-setup`). An ssh-agent is not required. `check-config` derives the
 public key from the configured private key and verifies that it matches the
 versioned key. mct-vm never creates or rotates setup keys implicitly. Because
@@ -242,8 +245,14 @@ and `qemu-img` intentionally come from the host so the shell does not shadow a
 deliberately selected host QEMU version.
 
 `mct-vm.py` has deliberately no command-line options. Persistent settings,
-temporary selections and operational documentation live in
-`scripts/config/config.toml`. The command line only chooses an explicit stage:
+temporary selections and operational documentation live in three tracked files:
+
+- `scripts/config/golden.toml`: architecture and name for a new Golden, provisioning and Golden preparation controls.
+- `scripts/config/vms.toml`: mode, selected finalized Golden lineages, assignments and student repository/build controls.
+- `scripts/config/rollout.toml`: SSD destination, school PC target/domain and rollout controls.
+
+The Windows SSD contains only its rollout configuration, baked state and the
+active mode's assignment CSV, never the Golden or VM-build TOMLs. The command line only chooses an explicit stage:
 
 ```bash
 ./scripts/mct-vm.py edit-assignments  # optional
@@ -271,10 +280,15 @@ result and everything locally derived from it. Rebuilding is always done with
 the normal commands above. `reset-golden` is the only reset that creates a
 backup first, because the manual golden contains work that is not reproducible.
 
-The active mode and architecture are selected under `[workflow]`.
+The new Golden architecture is selected in `golden.toml`; `vms.toml` selects
+mode and one finalized lineage per architecture, for example
+`golden = ["amd64/golden-26.11", "arm64/golden-26.11"]`. Build/export/reset
+commands iterate the listed lineages. Changing the Golden build architecture
+does not change these references. The school stage requires a selected AMD64
+lineage; private-device exports require the appropriate additional lineage.
 Each mode has a host prefix and an assignment CSV; its repository selection
-is in `[deployment.<mode>]` in `config.toml`. Assignment paths are relative to `scripts/config/`; other relative paths are
-resolved as documented in `config.toml`. The exact CSV header is
+is in `[deployment.<mode>]` in `vms.toml`. Assignment paths are relative to `scripts/config/`; other relative paths are
+resolved relative to the repository root unless documented otherwise. The exact CSV header is
 `pcname,id,course,forgejo,full_name,email,windows_user`. IDs are two-digit strings; the
 hostname is the mode's prefix plus the ID. Prefix the PC field with `#` to
 disable a row. Both assignment files can use
@@ -288,17 +302,18 @@ Private devices use the columns `id,profile`; supported profiles are
 
 Temporary run controls remain under `[run]`. `vms_include` / `vms_exclude`
 select rows for `build-vms`, `build-rollout-images` and their selected reset
-commands; `rollout_include` / `rollout_exclude` affect Windows rollout and exam cleanup.
+commands; `rollout_include` / `rollout_exclude` affect Windows rollout only; exam cleanup covers the entire original staged set plus recorded attempts.
 Patterns are case-insensitive `*`/`?` globs over CSV fields and full-name words.
 `check-config` shows the effective build, rollout and complete SSD selections.
 
 ### Artifact names are the build state
 
-There is no second `.state` database. Final artifact names are success markers;
+There is no second `.state` database. Final artifact pairs and their small `.build.json` provenance records are success markers;
 work-in-progress files use an explicit temporary infix:
 
 ```text
-golden-26.11.building.qcow2    automatic preparation + manual GUI work
+golden-26.11.preparing.qcow2   disposable automatic preparation
+golden-26.11.building.qcow2    prepared manual GUI work
 golden-26.11.qcow2             protected, powered-off manual golden
 golden-26.11.finalizing.qcow2  disposable finalization copy
 golden-26.11.finalized.qcow2   source accepted by build-vms
@@ -312,9 +327,11 @@ golden-26.11.finalized.qcow2   source accepted by build-vms
 <golden-name>/bunny00.qcow2.zst + .sha256 packed private-Linux artifact
 ```
 
-A normal build command skips an already complete final output. To deliberately
-start that stage again, run the corresponding `reset-*` command first. Stale
-`.building`/`.finalizing` artifacts are disposable and are recreated from their
+A normal VM build skips a complete final output only when its Golden generation,
+Nix derivations, actual Git bundle refs, mode and student identity match.
+The stored Bunny revision is traceability, not an independent cache key.
+No old image without provenance is accepted; use a new Golden lineage. To deliberately
+start that stage again, run the corresponding `reset-*` command first. Stale student `.building`, Golden `.preparing` and `.finalizing` artifacts are disposable and are recreated from their
 protected source.
 
 ### Build and manually prepare the golden image
@@ -332,21 +349,21 @@ identical.
 
 `build-golden`:
 
-1. runs `nix build .#packages.<guest-system>.qcow2 --no-update-lock-file --no-link --print-out-paths`;
+1. runs `nix build .#packages.<guest-system>.qcow2 --no-update-lock-file --no-link --json`;
 2. copies the single QCOW2 build result to
-   `golden-*.building.qcow2` using reflink/sparse copying where supported;
+   `golden-*.preparing.qcow2` using reflink/sparse copying where supported;
 3. starts a headless preparation boot with provisioning SSH;
 4. overlays the repositories selected by `[deployment.golden].shared` recursively, including dotfiles,
    while excluding Git management metadata (`.git`, `.gitignore`, `.gitattributes`,
    `.gitmodules`);
-5. shuts down the automatic preparation boot and starts the visible VM for
+5. shuts down the automatic preparation boot, promotes the prepared pair, writes provenance and starts the visible VM for
    deliberate manual setup.
 
 Run `./scripts/mct-vm.py manual-golden` on the build host while working in
 the visible VM. The interactive checklist reads its tasks from
 [doc/golden-manual-checklist.md](doc/golden-manual-checklist.md).
 Use Up/Down to select a task, Space to toggle it, and q to quit.
-Progress is not saved and the checklist does not modify the VM.
+Progress is not saved. The command starts a powered-off prepared Golden or reuses its running session.
 The student-home overlay is maintained in the configured
 `../golden-files-to-copy` working copy (its actual origin is
 [BerndDonner/bunny-files-to-copy](https://github.com/BerndDonner/bunny-files-to-copy)).
@@ -403,7 +420,7 @@ configuration for the selected VM name. This updates the versioned system
 configuration without rebuilding or modifying the protected Golden. A Golden
 with a dirty or incompatible checkout fails rather than silently discarding
 changes. Later manual Git operations can use the normal tracking branch.
-Already finished VM pairs remain skipped; reset them explicitly to rebuild.
+Finished VM pairs require matching provenance; reset them explicitly if inputs changed. PC and Windows account assignments do not invalidate VM builds.
 
 For classroom mode, `build-vms` uses the primary course repository selected by
 `[deployment.classroom]` and the assignment row's class. It creates a local Git bundle
@@ -488,7 +505,7 @@ rebuilt.
 
 ### Create per-student Forgejo exam repositories
 
-Forgejo host and exam owner are configured once in the same `config.toml` used
+Forgejo host and exam owner are configured once in the same `vms.toml` used
 by `mct-vm` and `forgejo-exam`:
 
 ```toml
@@ -671,7 +688,7 @@ python scripts\mct-vm.py rollout
 ```
 
 After confirmed exam submission, use `cleanup-rollout` from the original staged
-SSD to remove selected lockdown deployments (first set `run.dry_run = true`).
+SSD to remove all staged and attempted lockdown deployments (first set `run.dry_run = true`).
 For prerequisites, verification details and the deletion procedure, see
 [doc/README_rollout.md](doc/README_rollout.md).
 
@@ -685,8 +702,8 @@ https://github.com/BerndDonner/NixOS-Bunny.git
 ```
 
 After a successful clone, `/etc/nixos` is replaced by a symlink to that working
-copy, so plain `sudo nixos-rebuild switch` uses the checked-out flake and the
-configuration matching the current hostname. An existing clone is never
+copy. Use an explicit architecture-qualified flake selector for rebuilds,
+for example `sudo nixos-rebuild switch --flake .#golden-amd64` from the checkout. An existing clone is never
 automatically pulled or modified; the golden image remains a reviewed snapshot.
 
 The service can be inspected or retried with:
@@ -698,7 +715,7 @@ sudo systemctl restart mct-bootstrap-nixos-bunny.service
 
 ## Main files
 
-- `scripts/config/config.toml` — the single user-facing configuration/help surface for mct-vm
+- `scripts/config/{golden,vms,rollout}.toml` — stage-specific configuration
 - `flake.nix` — NixOS configurations
 - `modules/mct-vm.nix` — system/desktop/VM configuration
 - `modules/home/student.nix` — Home Manager entry point for `student`
@@ -766,9 +783,7 @@ The smoke test evaluates Golden, Bunny and Sharky for both architectures in
 one Nix evaluation and checks that all image derivations assemble natively
 on x86_64. It does not build or boot any images. Use explicit package paths
 for images; the shorthand `.#qcow2` resolves for the calling system, not the
-workflow setting. Existing hostname-based `nixosConfigurations` selectors
-still follow `workflow.arch`: the configuration checked out in a guest must
-match its architecture when rebuilding.
+workflow setting. Guest rebuilds use architecture-qualified `nixosConfigurations` selectors; unqualified selectors abort with a hint.
 
 ### Automated VM lifecycle smoke test
 

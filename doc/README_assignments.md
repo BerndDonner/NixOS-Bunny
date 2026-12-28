@@ -18,7 +18,7 @@ builds. `check-config` checks their syntax and warns about missing mappings;
 the real SID is resolved on Windows.
 
 The `course` value selects the matching class key in
-`[deployment.classroom]` or `[deployment.lockdown]` of config.toml.
+`[deployment.classroom]` or `[deployment.lockdown]` of vms.toml.
 For a shared exam, keep each participant's actual class and ID; map both
 classes to the same registered exam source. Do not assign a make-up student
 to a different class merely to select the same repository. Review active rows
@@ -54,8 +54,8 @@ Then add and commit **only the encrypted files**. The private key must never be
 copied to the SSD, Git repository, or guest. Keep the private plaintext input
 only as long as needed for this initialization.
 
-`stage-rollout` decrypts the two lists into the private rollout SSD and adjusts
-only its copied `config.toml`. The Windows PC does not need SOPS or age.
+`stage-rollout` validates both lists, writes only the active mode to the private rollout SSD, and adjusts
+only its copied `rollout.toml` and baked rollout state. The Windows PC does not need SOPS or age.
 
 Removing the old CSV and generated host files from the current tree does not
 remove their contents from historical Git commits, clones or older images.

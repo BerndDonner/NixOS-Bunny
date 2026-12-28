@@ -371,6 +371,26 @@ def _write_private_area(destination: Path, items: list[PrivateStagedImage]) -> N
     )
 
 
+def _check_free_space(destination: Path, school: list[StagedImage],
+                      private: list[PrivateStagedImage], sources: list[tuple[Path, Path]],
+                      csv_bytes: int) -> None:
+    # Private copies are deduplicated by architecture and filename, exactly as
+    # _write_private_area does. Count school and private separately.
+    unique = {(item.arch, item.image.name): item for item in private}
+    required = sum(item.image.stat().st_size + item.sidecar.stat().st_size
+                   for item in school + list(unique.values()))
+    required += sum(source.stat().st_size for source, _ in sources) + csv_bytes
+    # Conservative reserve for manifests, directory allocation and log overhead.
+    required += 16 * 1024 * 1024
+    existing = destination
+    while not existing.exists():
+        existing = existing.parent
+    free = shutil.disk_usage(existing).free
+    if free < required:
+        raise OSError(f"Insufficient SSD space: need {required:,} bytes, free {free:,}; existing stage unchanged")
+    print(f"SSD space preflight: {required:,} bytes required, {free:,} bytes available")
+
+
 def stage_rollout(cfg: AppConfig) -> int:
     if cfg.rollout_staging_dir is None:
         raise ValueError(
@@ -400,6 +420,8 @@ def stage_rollout(cfg: AppConfig) -> int:
     if cfg.mode == "classroom":
         print(f"Private preflight OK: {len(private_images)} device profile(s)")
 
+    _check_free_space(destination, school_images, private_images, sources,
+                      len(classroom_doc.text.encode("utf-8")) + len(lockdown_doc.text.encode("utf-8")))
     print(f"Rollout staging destination: {destination}")
     print(
         "SSD staging selection: " + ", ".join(item.vm for item in school_images)

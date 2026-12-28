@@ -53,3 +53,16 @@ Remaining deployment acceptance (separate from the disposable lifecycle tests):
   The kernel reports it as obsolete on 6.18. Do not globally force `boot.kernelParams`
   to empty just to silence it; remove it once Nixpkgs drops the parameter or when we
   replace the Hyper-V guest module locally without losing Hyper-V support.
+
+
+## Final semester stabilization
+
+- [x] Resume prepared manual Golden, isolate failed preparation, shorten GUI checks.
+- [x] Serialize Linux provisioning and use SSH keepalive / verified shutdown.
+- [x] Split tracked stage configs; explicit architecture-qualified rebuild selectors.
+- [x] Bake Golden, VM and export provenance; fail closed on missing/mismatched receipts.
+- [x] Protect active Sharky disks, journal target attempts, clean the whole exam stage.
+- [x] Check SSD free space before mutating the completed medium.
+- [ ] Evaluate all six image derivations on kitty, run bundled lifecycle tests on
+  both architectures when practical. New Golden lineage and regular Bunny /
+  Sharky pilot with stage/Windows cleanup acceptance before semester use.

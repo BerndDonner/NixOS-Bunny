@@ -41,8 +41,8 @@ Bei Fragen zur Systemkonfiguration von `kitty` kannst du die vollständige NixOS
 - GPT/ESP/ext4 mit den Labels ESP/nixos und konfigurierter Disk-Größe werden
   direkt erzeugt; RAW im gleichen Build zu QCOW2 konvertieren. Kapazität
   prüfen, nicht nachträglich vergrößern. Beide Image-Package-Sets sind
-  unabhängig von workflow.arch verfügbar. Hostname-basierte Rebuild-Selektoren
-  folgen weiterhin der konfigurierten Architektur.
+  unabhängig von workflow.arch verfügbar. Rebuild-Selektoren enthalten die Architektur explizit; unqualifizierte
+  Selektoren brechen mit Hinweis ab.
 - `modules/repart-first-boot.nix` gilt für beide Architekturen und hängt
   am Manifest: Nix-Store registrieren, Systemprofil erzeugen bzw. korrektes
   Profil bei Wiederholung behalten, regulären systemd-boot installieren.
@@ -103,7 +103,8 @@ Bei Fragen zur Systemkonfiguration von `kitty` kannst du die vollständige NixOS
 
 ## Repository-Inventar und VM-Auswahl
 
-- `scripts/config/config.toml` ist die einzige Semester-Vorauswahl:
+- `scripts/config/golden.toml`, `vms.toml` und `rollout.toml` sind die
+  stufenbezogenen, versionierten Konfigurationen:
   `[repositories.<name>]` enthält den lokalen Pfad und optional die
   Guest-Konfiguration; `[deployment.golden|classroom|lockdown]` wählt
   `shared` und die exakten CSV-Klassen. Keine Repositories in `repos/`
@@ -129,3 +130,21 @@ Bei Fragen zur Systemkonfiguration von `kitty` kannst du die vollständige NixOS
   QEMU-Emulation und Tests auf nativer Hardware unterscheiden.
 - Nach Änderungen an Repo-Auswahl, Provisionierung oder VM-Konfiguration
   README, TODO, Golden-Checkliste und die betroffenen Tests mitpflegen.
+
+
+## Stabilisierung vor dem Halbjahreseinsatz
+
+- Automatische Golden-Vorbereitung unter `.preparing`; erst nach sauberem
+  Shutdown manuell bearbeitbares `.building`-Paar. `manual-golden` startet
+  oder nutzt die vorbereitete Sitzung, ohne doppelte VM. Kein Checklist-State.
+- Linux-Host-Lock und SSH Keepalive schützen den gemeinsamen Provisioning-Port.
+- VM-Builds verifizieren die Golden-Generation, Nix drvPath/outPath, Git-
+  Bundle-Refs und Schüleridentität; Änderungen erfordern expliziten Reset.
+  Abschluss erst mit atomarem Provenienzrecord, keine Migration alter Images.
+  PC-Sitzplatzänderungen sind kein VM-Build-Input.
+- Windows-Staging trägt die eingefrorene Identität, die Image-SHA und den
+  geplanten Ziel-PC; Zielversuche vor Remote-Aktion protokollieren. Kein
+  automatisches Ersetzen vorhandener Sharky-Disks. Cleanup aller ursprünglichen
+  und versuchten Ziele, nicht der Pilot-Auswahl; fremde Marker ablehnen.
+- Die neue Patchserie benötigt noch echte Nix-Evaluation, einen AMD64-
+  Lifecycle-/Golden-Pilot sowie Windows-ACL-/Cleanup-Abnahme. Tests bündeln.
