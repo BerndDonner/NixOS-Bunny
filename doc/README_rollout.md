@@ -55,10 +55,18 @@ Configure a dedicated directory on the mounted SSD:
 ```toml
 [rollout]
 sources = ["~/VirtualMashines/amd64/golden-26.11/classroom.rollout.json"]
-staging_dir = "/run/media/bernd/MCT-ROLLOUT/NixOS-Bunny"
+mount_point = "/run/media/bernd/MCT-ROLLOUT"
+staging_dir = "NixOS-Bunny"
 windows_vm_directory = 'C:\MCT_VMS'
 windows_domain = "GBS"
 ```
+
+The mount point must be the actual Linux SSD mount; an ordinary directory at
+that path is insufficient. `staging_dir` is relative to that mount point (an
+absolute path strictly below it is also accepted). Staging checks the mount
+before image verification and again before checking free space and writing
+files. This also applies to dry runs. On Windows only the staged deployment
+settings are needed, not these Linux paths.
 
 Select the AMD64 export manifest for the intended mode and Golden lineage.
 For classroom private ARM64 devices also select the matching ARM64 manifest.
@@ -68,6 +76,9 @@ not a second definition of the VM configuration.
 their referenced assignment document (for current PC/account mappings).
 The root `images/` holds exactly the AMD64 export's baked VM selection;
 private profiles are likewise baked. It does not read Golden or VM TOMLs.
+`check-config` previews this export selection and reports any rollout filters
+that request unexported VMs. It reports missing exports as unavailable and a
+missing SSD mount as a warning, without a long checksum preflight.
 Every selected source is verified against the export and VM receipts, with
 source hashes reused within preflight and each destination checked after
 copying. The stage fails before changing the SSD if any source is missing

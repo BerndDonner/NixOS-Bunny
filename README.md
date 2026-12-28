@@ -318,7 +318,10 @@ Temporary run controls remain under `[run]`. `vms_include` / `vms_exclude`
 select rows for `build-vms`, `build-rollout-images` and their selected reset
 commands; `rollout_include` / `rollout_exclude` affect Windows rollout only; exam cleanup covers the entire original staged set plus recorded attempts.
 Patterns are case-insensitive `*`/`?` globs over CSV fields and full-name words.
-`check-config` deliberately checks all three configurations and shows build/rollout selections and SSD manifest paths. The actual staging selection is baked by export.
+`check-config` deliberately checks all three configurations. It shows the current build selection
+separately from the baked SSD export selection and the rollout filters applied to that
+export's assignment document. Missing exports are reported as unavailable; filters
+requesting unexported VMs are reported as invalid, without hashing images.
 
 ### Artifact names are the build state
 
@@ -690,6 +693,11 @@ staged SSD. Set `[rollout].sources` to the completed export manifests, e.g.
 `["~/VirtualMashines/amd64/golden-26.11/classroom.rollout.json"]` (add
 the ARM64 classroom manifest for private ARM64 devices; use
 `lockdown.rollout.json` for an exam).
+Set `[rollout].mount_point` to the actual mount point of the SSD and
+`staging_dir` to a dedicated directory below it (relative to the mount point
+or absolute). Staging refuses an unmounted SSD or a destination outside the
+mount, including in dry-run mode; the mount is rechecked before the free-space
+check after image verification. `check-config` reports a missing mount as a warning.
 School artifacts are copied from the AMD64 manifest's directory to
 `<staging_dir>/images/`. The SSD's root `images/` contains exactly the
 school VMs selected when the export ran, not the current build filters.

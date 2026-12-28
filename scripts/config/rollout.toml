@@ -6,7 +6,8 @@ sources = ["~/VirtualMashines/amd64/golden-26.11/classroom.rollout.json"]
 # generated image set and copies only deployment files. The
 # root images/ directory remains the amd64 school rollout; private/ is a fully
 # self-contained copy of selected students' private-device artifacts across amd64 and arm64.
-staging_dir = "/run/media/bernd/Extreme SSD/rollout_Bunny_26.11"
+mount_point = "/run/media/bernd/Extreme SSD"
+staging_dir = "rollout_Bunny_26.11"
 
 # Target directory on the Windows classroom PCs.
 windows_vm_directory = 'C:\MCT_VMS'

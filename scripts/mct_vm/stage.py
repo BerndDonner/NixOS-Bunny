@@ -4,13 +4,14 @@ import csv
 import json
 import re
 import shutil
+import subprocess
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
 from .artifacts import image_artifacts, verify_checksum_sidecar
 from .config import StageConfig, RolloutConfig, REPO_ROOT, SCRIPTS_ROOT, ROLLOUT_RUN_FIELDS
-from .csv_model import CsvRow, read_rollout_csv
+from .csv_model import CsvDocument, CsvRow, read_rollout_csv
 from .private_devices import PrivateDevice, PROFILE_SPECS
 from .provenance import identity, require_vm, require_export, read_record, write_record
 from .windows_acl import validate_windows_rows
@@ -56,6 +57,21 @@ def _validate_destination(destination: Path) -> None:
             "Rollout staging directory must be separate from the NixOS-Bunny working tree: "
             f"{dest}"
         )
+
+
+def _is_mountpoint(path: Path) -> bool:
+    # Linux util-linux checks the actual mount table (including bind mounts).
+    return subprocess.run(["mountpoint", "-q", "--", str(path)]).returncode == 0
+
+
+def validate_staging_destination(cfg: StageConfig) -> None:
+    mount = cfg.rollout_mount_point.resolve()
+    destination = cfg.rollout_staging_dir.resolve()
+    _validate_destination(destination)
+    if mount == Path(mount.anchor) or destination == mount or not _is_within(destination, mount):
+        raise ValueError(f"Staging requires a dedicated directory below the SSD mount point: {mount}")
+    if not _is_mountpoint(mount):
+        raise ValueError(f"Rollout SSD is not mounted at {mount}. Mount it before stage-rollout.")
 
 
 # The Windows entry point imports the complete mct_vm package. List its
@@ -163,14 +179,23 @@ def _export_sources(cfg: StageConfig) -> dict[str, tuple[Path, dict]]:
     return sources
 
 
-def _preflight_images(cfg: StageConfig):
+def export_selection(cfg: StageConfig, *, documents: dict[tuple[Path, str], CsvDocument] | None = None):
     sources = _export_sources(cfg)
     _, school = sources["amd64"]
-    doc = read_rollout_csv(Path(school["assignments"]), host_prefix=school["host_prefix"])
+    path, prefix = Path(school["assignments"]), school["host_prefix"]
+    doc = (documents or {}).get((path, prefix))
+    if doc is None:
+        doc = read_rollout_csv(path, host_prefix=prefix)
     active = {row.vm: row for row in doc.active_rows()}
     if not school["images"] or not school["images"].keys() <= active.keys():
         raise ValueError("The exported VM selection no longer matches the active assignments")
-    rows = [active[vm] for vm in school["images"]]
+    return sources, doc, [active[vm] for vm in school["images"]]
+
+
+def _preflight_images(cfg: StageConfig):
+    sources, doc, rows = export_selection(cfg)
+    _, school = sources["amd64"]
+    active = {row.vm: row for row in rows}
     validate_windows_rows(rows, domain=cfg.rollout_windows_domain, root=cfg.rollout_windows_vm_directory,
                           command="stage-rollout", required=True)
 
@@ -361,7 +386,7 @@ def _check_free_space(destination: Path, school: list[StagedImage],
 
 def stage_rollout(cfg: StageConfig) -> int:
     destination = cfg.rollout_staging_dir
-    _validate_destination(destination)
+    validate_staging_destination(cfg)
     _validate_medium_layout(destination)
     if (destination / "logs" / "rollout-targets.jsonl").exists():
         raise ValueError("This medium has recorded rollout attempts. Use a new dedicated staging directory.")
@@ -379,6 +404,9 @@ def stage_rollout(cfg: StageConfig) -> int:
     print(f"School preflight OK: {len(school_images)} image(s)")
     print(f"Private preflight OK: {len(private_images)} device profile(s)")
 
+    # Source verification may take minutes: recheck the mount before using
+    # its free-space information or changing anything on the destination.
+    validate_staging_destination(cfg)
     _check_free_space(destination, school_images, private_images, sources, len(school_doc.text.encode("utf-8")))
     print(f"Rollout staging destination: {destination}")
     print(

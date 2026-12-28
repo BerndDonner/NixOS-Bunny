@@ -108,10 +108,53 @@ class StageTests(unittest.TestCase):
         return directory / f"{mode}.rollout.json"
 
     def stage_cfg(self, *sources):
-        return replace(config.load_stage(), sources=sources, rollout_staging_dir=self.root / "ssd",
+        return replace(config.load_stage(), sources=sources, rollout_mount_point=self.root / "ssd",
+                       rollout_staging_dir=self.root / "ssd" / "rollout",
                        run=config.RunConfig(rollout_include=("00",)))
 
-    def test_selective_stage_and_rollout(self):
+    def test_missing_mount_refused_before_any_preflight_or_write(self):
+        cfg = self.stage_cfg()
+        # A leftover directory on the system disk is not an SSD mount.
+        for exists in (False, True):
+            if exists:
+                cfg.rollout_mount_point.mkdir()
+            for dry_run in (False, True):
+                with self.subTest(exists=exists, dry_run=dry_run), \
+                     patch.object(stage, "_preflight_images") as preflight, \
+                     patch.object(stage, "_check_free_space") as free_space:
+                    with self.assertRaisesRegex(ValueError, "SSD is not mounted"):
+                        stage.stage_rollout(replace(cfg, run=replace(cfg.run, dry_run=dry_run)))
+                    preflight.assert_not_called()
+                    free_space.assert_not_called()
+                    self.assertFalse(cfg.rollout_staging_dir.exists())
+
+    def test_staging_must_be_inside_dedicated_mount_directory(self):
+        cfg = self.stage_cfg()
+        for destination in (cfg.rollout_mount_point, self.root / "elsewhere"):
+            with self.subTest(destination=destination), patch.object(stage, "_is_mountpoint", return_value=True):
+                with self.assertRaisesRegex(ValueError, "dedicated directory"):
+                    stage.validate_staging_destination(replace(cfg, rollout_staging_dir=destination))
+        with self.assertRaisesRegex(ValueError, "dedicated directory"):
+            stage.validate_staging_destination(replace(cfg, rollout_mount_point=Path("/")))
+        cfg.rollout_mount_point.mkdir()
+        elsewhere = self.root / "elsewhere"
+        elsewhere.mkdir()
+        cfg.rollout_staging_dir.symlink_to(elsewhere, target_is_directory=True)
+        with self.assertRaisesRegex(ValueError, "dedicated directory"):
+            stage.validate_staging_destination(cfg)
+
+    def test_mount_is_checked_again_after_checksum_preflight(self):
+        cfg = self.stage_cfg(self.fixture())
+        with patch.object(stage, "_is_mountpoint", side_effect=[True, False]) as mount, \
+             patch.object(stage, "_check_free_space") as free_space:
+            with self.assertRaisesRegex(ValueError, "SSD is not mounted"):
+                stage.stage_rollout(cfg)
+            self.assertEqual(mount.call_count, 2)
+            free_space.assert_not_called()
+        self.assertFalse(cfg.rollout_staging_dir.exists())
+
+    @patch.object(stage, "_is_mountpoint", return_value=True)
+    def test_selective_stage_and_rollout(self, _mounted):
         source = self.fixture()
         cfg = self.stage_cfg(source)
         self.assertEqual(stage.stage_rollout(cfg), 0)
@@ -154,7 +197,8 @@ class StageTests(unittest.TestCase):
         self.assertEqual({p.name for p in (ssd / "images").iterdir()},
                          {"sharky00.vmdk.zst", "sharky00.vmdk.zst.sha256"})
 
-    def test_completion_manifest_and_complete_image_set(self):
+    @patch.object(stage, "_is_mountpoint", return_value=True)
+    def test_completion_manifest_and_complete_image_set(self, _mounted):
         cfg = self.stage_cfg(self.fixture())
         stage.stage_rollout(cfg)
         ssd = cfg.rollout_staging_dir
@@ -203,7 +247,8 @@ class StageTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Missing matching exported private"):
             stage._preflight_images(self.stage_cfg(amd))
 
-    def test_stale_manifest_and_changed_identity_refused(self):
+    @patch.object(stage, "_is_mountpoint", return_value=True)
+    def test_stale_manifest_and_changed_identity_refused(self, _mounted):
         source = self.fixture()
         cfg = self.stage_cfg(source)
         manifest = provenance.read_record(source)

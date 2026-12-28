@@ -62,7 +62,10 @@ Remaining deployment acceptance (separate from the disposable lifecycle tests):
 - [x] Split tracked stage configs; explicit architecture-qualified rebuild selectors.
 - [x] Bake Golden, VM and export provenance; fail closed on missing/mismatched receipts.
 - [x] Protect active Sharky disks, journal target attempts, clean the whole exam stage.
-- [x] Check SSD free space before mutating the completed medium.
+- [x] Check the explicit SSD mount and free space before mutating the completed
+  medium; preview the baked export selection in `check-config`.
+- [ ] Verify the actual SSD mount guard and staged export preview during the
+  regular rollout pilot (local regression tests passed).
 - [x] Evaluate all six image derivations on kitty; final AMD64 lifecycle passed
   (see final architecture correction).
 - [ ] New Golden lineage and regular Bunny / Sharky pilot with stage/Windows

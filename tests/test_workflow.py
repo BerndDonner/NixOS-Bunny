@@ -14,7 +14,7 @@ from unittest.mock import Mock, call, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
-from mct_vm import artifacts, cli, config, csv_model, private_devices, reset, runtime, windows_acl
+from mct_vm import artifacts, cli, config, csv_model, private_devices, provenance, reset, runtime, stage, windows_acl
 
 spec = importlib.util.spec_from_file_location("exam", ROOT / "scripts/forgejo-exam.py")
 exam = importlib.util.module_from_spec(spec)
@@ -102,17 +102,60 @@ class WorkflowTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "domain"):
             windows_acl.validate_windows_rows([], required=False, **dict(opts, domain="GBS/invalid"))
 
+    def _check_config_output(self, cfg, rollout_cfg):
+        output = StringIO()
+        with patch.object(cli, "verify_provisioning_key_pair"), \
+             patch.object(cli, "load_stage", return_value=rollout_cfg), redirect_stdout(output):
+            self.assertEqual(cli._config_check(cfg), 0)
+        return output.getvalue()
+
     def test_check_config_reports_effective_selections(self):
         cfg = replace(self.cfg, mode="lockdown", golden_refs=("arm64/golden-test",),
                       vm_images_root=self.root / "vms", run=replace(self.cfg.run, vms_include=("01",)))
-        rollout_cfg = replace(config.load_stage(), rollout_staging_dir=self.root / "ssd",
+        # Export is from a different mode, prefix and assignment file.
+        export = self.root / "amd64" / "golden-old" / "classroom.rollout.json"
+        export.parent.mkdir(parents=True)
+        assignment = self.root / "old-assignment.csv"
+        assignment.write_text(HEADER + ROWS)
+        provenance.write_record(export, {"arch": "amd64", "mode": "classroom",
+            "host_prefix": "rabbit", "assignments": str(assignment), "images": {"rabbit02": {}}})
+        rollout_cfg = replace(config.load_stage(), sources=(export,),
+                              rollout_mount_point=self.root / "ssd", rollout_staging_dir=self.root / "ssd" / "rollout",
                               run=replace(config.RunConfig(), rollout_include=("02",)))
-        output = StringIO()
-        with patch.object(cli, "verify_provisioning_key_pair"), patch.object(cli, "load_stage", return_value=rollout_cfg), redirect_stdout(output):
-            self.assertEqual(cli._config_check(cfg), 0)
-        self.assertRegex(output.getvalue(), r"Build selection: 1 VM\(s\) \(sharky01\)")
-        self.assertRegex(output.getvalue(), r"Rollout selection\s*: 1 VM\(s\) \(sharky02\)")
-        self.assertIn("SSD source manifests", output.getvalue())
+        with patch.object(stage, "verify_checksum_sidecar", side_effect=AssertionError("image rehash")):
+            output = self._check_config_output(cfg, rollout_cfg)
+            self.assertRegex(output, r"Build selection: 1 VM\(s\) \(sharky01\)")
+            self.assertRegex(output, r"SSD export selection\s*: 1 VM\(s\) \(rabbit02\)")
+            self.assertRegex(output, r"Rollout selection\s*: 1 VM\(s\) \(rabbit02\)")
+            self.assertIn("SSD is not mounted", output)
+            self.assertIn("SSD source manifests", output)
+            for include, expected in (("*", "invalid; requested VMs not exported: rabbit01"),
+                                      ("01", "invalid; requested VMs not exported: rabbit01"),
+                                      ("none", "0 VM(s) (none)")):
+                with self.subTest(include=include):
+                    output = self._check_config_output(cfg, replace(rollout_cfg, run=replace(
+                        rollout_cfg.run, rollout_include=(include,))))
+                    self.assertIn(expected, output)
+            filtered = replace(rollout_cfg, run=replace(rollout_cfg.run,
+                               rollout_include=("*",), rollout_exclude=("rabbit01",)))
+            self.assertIn("Rollout selection       : 1 VM(s) (rabbit02)", self._check_config_output(cfg, filtered))
+            # If no export exists, do not manufacture a selection from the live VM config.
+            export.unlink()
+            output = self._check_config_output(cfg, rollout_cfg)
+            self.assertIn("Rollout selection       : unavailable (Missing export manifest", output)
+            self.assertNotIn("SSD export selection", output)
+
+    def test_check_config_reuses_assignment_snapshot_for_same_export(self):
+        cfg = replace(self.cfg, mode="lockdown", golden_refs=("amd64/golden-test",))
+        export = self.root / "amd64" / "golden-test" / "lockdown.rollout.json"
+        export.parent.mkdir(parents=True)
+        provenance.write_record(export, {"arch": "amd64", "mode": "lockdown",
+            "host_prefix": cfg.lockdown_prefix, "assignments": str(cfg.lockdown_assignments),
+            "images": {"sharky01": {}}})
+        rollout_cfg = replace(config.load_stage(), sources=(export,),
+                              run=config.RunConfig(rollout_include=("01",)))
+        with patch.object(stage, "read_rollout_csv", side_effect=AssertionError("CSV re-read")):
+            self.assertIn("Rollout selection       : 1 VM(s) (sharky01)", self._check_config_output(cfg, rollout_cfg))
 
     def test_rollout_image_path_is_derived_not_configured(self):
         self.assertFalse(hasattr(config.load_vms(), "rollout_prepared_images_dir"))

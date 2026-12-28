@@ -122,6 +122,19 @@ class SharedValidationTests(unittest.TestCase):
         self.assertFalse(hasattr(config.load_golden(), "mode"))
         self.assertFalse(hasattr(config.load_vms(), "rollout_staging_dir"))
 
+    def test_explicit_ssd_mount_and_relative_staging_path(self):
+        source = (config.CONFIG_DIR / "rollout.toml").read_text()
+        path = self.root / "rollout.toml"
+        path.write_text(source)
+        cfg = config.load_stage(self.root)
+        self.assertEqual(cfg.rollout_staging_dir, cfg.rollout_mount_point / "rollout_Bunny_26.11")
+        path.write_text(source.replace('staging_dir = "rollout_Bunny_26.11"',
+                                       f'staging_dir = "{cfg.rollout_staging_dir}"'))
+        self.assertEqual(config.load_stage(self.root).rollout_staging_dir, cfg.rollout_staging_dir)
+        path.write_text("\n".join(line for line in source.splitlines() if not line.startswith("mount_point")))
+        with self.assertRaisesRegex(ValueError, "mount_point"):
+            config.load_stage(self.root)
+
     def test_new_compressed_output_scans_once(self):
         source, building, final = self.root / "source", self.root / "temp", self.root / "disk.zst"
         source.write_bytes(b"synthetic disk")

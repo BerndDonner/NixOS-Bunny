@@ -188,6 +188,7 @@ class RolloutSettings:
 
 @dataclass(frozen=True)
 class StageConfig(RolloutSettings):
+    rollout_mount_point: Path
     rollout_staging_dir: Path
     sources: tuple[Path, ...]
 
@@ -442,7 +443,7 @@ def load_vms(directory: Path = CONFIG_DIR) -> VmConfig:
 
 def _rollout_settings(directory: Path) -> tuple[dict, dict]:
     data = _section_file(directory, "rollout.toml", {"rollout", "run"})
-    rollout = _table(data, "rollout", {"staging_dir", "sources", "windows_vm_directory", "windows_domain"})
+    rollout = _table(data, "rollout", {"mount_point", "staging_dir", "sources", "windows_vm_directory", "windows_domain"})
     return rollout, dict(rollout_windows_vm_directory=_required_str(rollout, "windows_vm_directory", "rollout"),
                          rollout_windows_domain=_required_str(rollout, "windows_domain", "rollout"),
                          run=_run(data, *ROLLOUT_RUN_FIELDS))
@@ -453,14 +454,15 @@ def load_stage(directory: Path = CONFIG_DIR) -> StageConfig:
     sources = tuple(_path(p) for p in _string_list(rollout, "sources", "rollout", ()))
     if not sources or len(set(sources)) != len(sources):
         raise ValueError("rollout.toml: select distinct exported rollout manifests")
-    return StageConfig(**settings, sources=sources,
-                       rollout_staging_dir=_path(_required_str(rollout, "staging_dir", "rollout")))
+    mount = _path(_required_str(rollout, "mount_point", "rollout"))
+    return StageConfig(**settings, sources=sources, rollout_mount_point=mount,
+                       rollout_staging_dir=_path(_required_str(rollout, "staging_dir", "rollout"), base=mount))
 
 
 def load_staged(directory: Path = CONFIG_DIR) -> RolloutConfig:
     from .provenance import read_record
     rollout, settings = _rollout_settings(directory)
-    if "sources" in rollout or "staging_dir" in rollout:
+    if {"sources", "mount_point", "staging_dir"} & rollout.keys():
         raise ValueError("Rollout requires a completed staged SSD, not preparation settings")
     baked = read_record(directory / "rollout-state.json")
     mode, prefix = baked["mode"], baked["host_prefix"]

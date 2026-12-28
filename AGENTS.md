@@ -166,6 +166,11 @@ Bei Fragen zur Systemkonfiguration von `kitty` kannst du die vollständige NixOS
   staging selects it via rollout.toml, checks the baked assignment identity
   and current PC mapping, not live upstream TOMLs or run filters. Every source
   checksum at most once per command; each destination checked separately.
+  `check-config` previews the same baked export selection without hashing images;
+  it never falls back to the current VM configuration. Missing exports/mounts
+  are reported; unexported rollout selections are invalid. Staging requires the
+  configured Linux SSD mount point and a dedicated directory below it, verifies
+  the mount again before checking free space, and fails closed if absent.
   Only the final atomic SSD rollout-state.json marks successful staging.
 - Exam marker (SHA/SID, verified or emergency-unverified) flushed under
   protected ACL before moving the disk; cleanup accepts administrator-only

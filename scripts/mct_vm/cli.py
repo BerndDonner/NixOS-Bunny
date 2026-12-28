@@ -27,7 +27,7 @@ from .private_devices import active_build_rows, validate_private_devices
 from .selection import select_rows
 from .windows_acl import validate_windows_rows
 from .runtime import verify_provisioning_key_pair
-from .stage import stage_rollout
+from .stage import export_selection, stage_rollout, validate_staging_destination
 
 
 SSH_SETUP_COMMANDS = {"build-golden", "manual-golden", "finalize-golden", "build-vms"}
@@ -84,7 +84,6 @@ def _config_check(cfg) -> int:
     combine_inventory(golden, cfg)
     classroom, lockdown = validate_identities(cfg)
     doc = classroom if cfg.mode == "classroom" else lockdown
-    active = doc.active_rows()
     warnings = validate_windows_rows(
         classroom.active_rows() + lockdown.active_rows(),
         domain=rollout.rollout_windows_domain, root=rollout.rollout_windows_vm_directory,
@@ -95,6 +94,7 @@ def _config_check(cfg) -> int:
     print(f"  Golden                  : {golden.golden_image}")
     print(f"  Selected Golden lineages: {cfg.golden_refs}")
     print(f"  SSD source manifests    : {rollout.sources}")
+    print(f"  SSD mount point         : {rollout.rollout_mount_point}")
     print(f"  SSD staging root        : {rollout.rollout_staging_dir}")
     print(f"  Windows VM directory    : {rollout.rollout_windows_vm_directory}")
     print(f"  Windows domain          : {rollout.rollout_windows_domain}")
@@ -102,8 +102,32 @@ def _config_check(cfg) -> int:
         lineage = cfg.for_lineage(ref)
         rows = active_build_rows(lineage, doc, devices=devices)
         print(f"  {ref}: Build selection: {len(rows)} VM(s) ({', '.join(row.vm for row in rows) or 'none'})")
-    deploy = select_rows(active, include=rollout.run.rollout_include, exclude=rollout.run.rollout_exclude)
-    print(f"  Rollout selection       : {len(deploy)} VM(s) ({', '.join(row.vm for row in deploy) or 'none'})")
+    try:
+        validate_staging_destination(rollout)
+    except ValueError as exc:
+        print(f"WARN: {exc}")
+    try:
+        _, export_doc, exported = export_selection(rollout, documents={
+            (classroom.path, cfg.classroom_prefix): classroom,
+            (lockdown.path, cfg.lockdown_prefix): lockdown,
+        })
+    except FileNotFoundError as exc:
+        print(f"  Rollout selection       : unavailable ({exc})")
+    else:
+        deploy = select_rows(export_doc.active_rows(), include=rollout.run.rollout_include,
+                             exclude=rollout.run.rollout_exclude)
+        names = {row.vm for row in exported}
+        missing = {row.vm for row in deploy} - names
+        print(f"  SSD export selection    : {len(exported)} VM(s) ({', '.join(row.vm for row in exported)})")
+        if missing:
+            print(f"  Rollout selection       : invalid; requested VMs not exported: {', '.join(sorted(missing))}")
+        else:
+            print(f"  Rollout selection       : {len(deploy)} VM(s) ({', '.join(row.vm for row in deploy) or 'none'})")
+        if export_doc is not classroom and export_doc is not lockdown:
+            warnings.extend(validate_windows_rows(
+                exported, domain=rollout.rollout_windows_domain, root=rollout.rollout_windows_vm_directory,
+                command="check-config (export)", required=False,
+            ))
     for warning in warnings:
         print(f"WARN: {warning}")
     for stage_cfg in (golden, cfg):

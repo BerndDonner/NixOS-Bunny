@@ -77,7 +77,7 @@ class AssignmentTests(unittest.TestCase):
             path = Path(temp) / "rollout.toml"
             stage._write_staged_config(path, load_stage())
             text = path.read_text()
-            for field in ("staging_dir", "sources", "assignments", ".sops.csv"):
+            for field in ("mount_point", "staging_dir", "sources", "assignments", ".sops.csv"):
                 self.assertNotIn(field, text)
             self.assertIn("rollout_include", text)
 

@@ -40,6 +40,7 @@
           openssh
           zstd
           sops
+          util-linux # mountpoint (rollout SSD preflight)
         ];
 
         message = "🐍 NixOS-Bunny management shell ready";
