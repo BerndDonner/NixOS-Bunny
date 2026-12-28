@@ -10,10 +10,12 @@ import warnings
 from datetime import datetime
 from pathlib import Path
 
-from .artifacts import image_artifacts
+from repo_common import assert_git_repo_root, git
+
+from .artifacts import image_artifacts, pair_state
 from .boot import single_boot_entry_script
 from .config import AppConfig, Repository
-from .csv_model import CsvRow, require_fields, validate_identities
+from .csv_model import CsvRow, validate_identities
 from .golden import require_clean_published_source
 from .private_devices import active_build_rows
 from . import learning_path
@@ -181,8 +183,6 @@ if [[ "$mode" == classroom ]]; then
         fail "course repository contains an obsolete _config/setup.sh; publish the fixed MCT template first"
     fi
     [[ ! -e arduino-cli.yaml ]] || fail "obsolete arduino-cli.yaml is still present in the course repository"
-fi
-if [[ "$mode" == classroom ]]; then
     bash _config/setup.sh --student "$student"
     [[ "$(git config --local --get mct.student)" == "$student" ]] || fail "wrong repository-local student identity"
 elif [[ "$mode" == lockdown && -f _config/setup.sh ]]; then
@@ -256,13 +256,8 @@ def _prompt_lockdown_password() -> str:
     return password
 
 
-def _lockdown_boot_validation_script() -> str:
-    # Keep one shared definition for initial boot and lockdown finalization.
-    return single_boot_entry_script() + 'verify_lockdown_boot_entries() { verify_single_boot_entry "$@"; }\n'
-
-
 def _lockdown_finalize_script(password: str) -> str:
-    script = _lockdown_boot_validation_script() + r'''set -euo pipefail
+    script = single_boot_entry_script() + r'''set -euo pipefail
 
 target=$1
 expected_hostname=$2
@@ -278,7 +273,7 @@ nix-env --profile /nix/var/nix/profiles/system --delete-generations old
 
 generation_count=$(nix-env --profile /nix/var/nix/profiles/system --list-generations | sed '/^[[:space:]]*$/d' | wc -l)
 [[ "$generation_count" -eq 1 ]] || fail "expected exactly one NixOS system generation, found $generation_count"
-verify_lockdown_boot_entries /boot "$(readlink -f /run/current-system)"
+verify_single_boot_entry /boot "$(readlink -f /run/current-system)"
 [[ "$(cat /etc/hostname)" == "$expected_hostname" ]] || fail "/etc/hostname is not $expected_hostname"
 systemctl is-enabled --quiet mct-exam-firewall || fail "mct-exam-firewall is not enabled"
 systemctl is-active --quiet mct-exam-firewall || fail "mct-exam-firewall is not active"
@@ -312,22 +307,8 @@ def _prepare_repo_bundle(
     if not repo.is_dir() or not (repo / ".git").exists():
         raise FileNotFoundError(f"Configured {label} repository is not a Git repository: {repo}")
 
-    top = subprocess.run(
-        ["git", "-C", str(repo), "rev-parse", "--show-toplevel"],
-        stdout=subprocess.PIPE,
-        text=True,
-        check=True,
-    ).stdout.strip()
-    if Path(top).resolve() != repo.resolve():
-        raise ValueError(f"Configured {label} repository must point at the Git repository root: {repo}")
-
-    status = subprocess.run(
-        ["git", "-C", str(repo), "status", "--porcelain"],
-        stdout=subprocess.PIPE,
-        text=True,
-        check=True,
-    ).stdout
-    if status.strip():
+    assert_git_repo_root(repo)
+    if git(repo, "status", "--porcelain=v1", "--untracked-files=all"):
         if require_clean:
             raise RuntimeError(
                 f"{label.capitalize()} repository has uncommitted/untracked files: {repo}. "
@@ -420,30 +401,19 @@ def _describe_row(cfg: AppConfig, row: CsvRow) -> None:
         print(f"  final Nix : .#{row.vm}")
 
 
-def _final_pair_state(disk: Path, vars_file: Path) -> str:
-    if disk.is_file() and vars_file.is_file():
-        return "complete"
-    if not disk.exists() and not vars_file.exists():
-        return "missing"
-    return "partial"
-
-
 def build_vms(cfg: AppConfig) -> int:
-    validate_identities(cfg)
-    rows = active_build_rows(cfg)
+    classroom, lockdown = validate_identities(cfg)
+    rows = active_build_rows(cfg, classroom if cfg.mode == "classroom" else lockdown)
     if not rows:
         source = cfg.build_selection_file
         print(f"WARN: no VMs selected from {source}")
         return 0
 
-    if not cfg.golden_finalized_image.is_file() or not cfg.golden_finalized_vars.is_file():
+    if pair_state(cfg.golden_finalized_image, cfg.golden_finalized_vars) != "complete":
         raise FileNotFoundError(
             "Missing finalized golden image/UEFI state. Run finalize-golden first:\n"
             f"  {cfg.golden_finalized_image}\n  {cfg.golden_finalized_vars}"
         )
-
-    for row in rows:
-        require_fields(row, ["vm", "course", "forgejo", "full_name", "email"], command="build-vms")
 
     print(f"Build VMs from finalized golden ({cfg.mode})")
     print(f"  source: {cfg.golden_finalized_image}")
@@ -459,7 +429,7 @@ def build_vms(cfg: AppConfig) -> int:
     pending = []
     for row in rows:
         artifacts = image_artifacts(row.vm)
-        state = _final_pair_state(artifacts.qcow2(cfg.vm_artifacts_dir), artifacts.vars(cfg.vm_artifacts_dir))
+        state = pair_state(artifacts.qcow2(cfg.vm_artifacts_dir), artifacts.vars(cfg.vm_artifacts_dir))
         if state == "partial":
             raise RuntimeError(f"Inconsistent finished VM artifacts for {row.vm}; run reset-vms")
         if state == "complete":

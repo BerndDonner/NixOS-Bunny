@@ -183,6 +183,10 @@ class StageTests(unittest.TestCase):
             with self.assertRaises(FileNotFoundError):
                 stage.stage_rollout(replace(cfg, run=replace(cfg.run, vms_include=("*",))))
             self.assertEqual((ssd / "ROLLOUT-STAGED.txt").read_bytes(), marker)
+            with patch.object(stage, "_copy_verified_image", side_effect=RuntimeError("copy failed")):
+                with self.assertRaisesRegex(RuntimeError, "copy failed"):
+                    stage.stage_rollout(cfg)
+                self.assertFalse((ssd / "ROLLOUT-STAGED.txt").exists())
             # Restaging a smaller selection removes the previously staged pair.
             self.assertEqual(stage.stage_rollout(replace(cfg, run=replace(cfg.run, vms_exclude=("01",)))), 0)
             self.assertEqual({p.name for p in (ssd / "images").iterdir()},

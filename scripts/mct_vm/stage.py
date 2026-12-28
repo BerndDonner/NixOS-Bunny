@@ -61,6 +61,7 @@ def _validate_destination(destination: Path) -> None:
 # modules explicitly, rather than copying the development working tree.
 DEPLOYMENT_FILES = (
     "scripts/mct-vm.py",
+    "scripts/repo_common.py",
     "scripts/config/config.toml",
     "scripts/tools/zstd.exe",
     "doc/README_rollout.md",
@@ -202,7 +203,7 @@ def _preflight_private_images(cfg: AppConfig, classroom_doc: CsvDocument) -> lis
     if cfg.mode != "classroom":
         return []
 
-    devices = validate_private_devices(cfg)
+    devices = validate_private_devices(cfg, classroom_doc)
     classroom = selected_stage_rows(cfg, classroom_doc.active_rows())
     rows_by_vm = {row.vm: row for row in classroom}
 
@@ -274,6 +275,18 @@ def _safe_student_dir(row: CsvRow) -> str:
     return f"{slug}-{row.vm}"
 
 
+def _copy_verified_image(image: Path, sidecar: Path, directory: Path, expected: str) -> tuple[Path, Path]:
+    dst_image, dst_sidecar = directory / image.name, directory / sidecar.name
+    shutil.copyfile(image, dst_image)
+    shutil.copy2(sidecar, dst_sidecar)
+    copied_sha = verify_checksum_sidecar(dst_image, dst_sidecar)
+    if copied_sha != expected:
+        raise RuntimeError(
+            f"Staging verification mismatch for {dst_image}: source={expected} destination={copied_sha}"
+        )
+    return dst_image, dst_sidecar
+
+
 def _write_private_area(destination: Path, items: list[PrivateStagedImage]) -> None:
     private_root = destination / "private"
     if private_root.exists():
@@ -288,20 +301,9 @@ def _write_private_area(destination: Path, items: list[PrivateStagedImage]) -> N
     for index, item in enumerate(items, start=1):
         key = (item.arch, item.image.name)
         image_dir = private_root / "images" / item.arch
-        dst_image = image_dir / item.image.name
-        dst_sidecar = image_dir / item.sidecar.name
-
         if key not in copied:
             print(f"[private {index}/{len(items)}] Copy {item.arch}/{item.image.name}")
-            shutil.copyfile(item.image, dst_image)
-            shutil.copy2(item.sidecar, dst_sidecar)
-            copied_sha = verify_checksum_sidecar(dst_image, dst_sidecar)
-            if copied_sha != item.sha256:
-                raise RuntimeError(
-                    f"Internal private staging verification mismatch for {dst_image}: "
-                    f"source={item.sha256} destination={copied_sha}"
-                )
-            copied[key] = (dst_image, dst_sidecar)
+            copied[key] = _copy_verified_image(item.image, item.sidecar, image_dir, item.sha256)
 
     manifest_path = private_root / "manifest.csv"
     with manifest_path.open("w", encoding="utf-8", newline="") as f:
@@ -451,17 +453,8 @@ def stage_rollout(cfg: AppConfig) -> int:
             stale.unlink()
 
     for index, item in enumerate(school_images, start=1):
-        dst_image = image_dir / item.image.name
-        dst_sidecar = image_dir / item.sidecar.name
         print(f"[school {index}/{len(school_images)}] Copy {item.image.name}")
-        shutil.copyfile(item.image, dst_image)
-        shutil.copy2(item.sidecar, dst_sidecar)
-        copied_sha = verify_checksum_sidecar(dst_image, dst_sidecar)
-        if copied_sha != item.sha256:
-            raise RuntimeError(
-                f"Internal staging verification mismatch for {dst_image}: "
-                f"source={item.sha256} destination={copied_sha}"
-            )
+        _copy_verified_image(item.image, item.sidecar, image_dir, item.sha256)
 
     if cfg.mode == "classroom":
         _write_private_area(destination, private_images)

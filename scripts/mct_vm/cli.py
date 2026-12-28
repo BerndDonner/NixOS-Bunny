@@ -60,13 +60,15 @@ def _short_usage() -> None:
 
 def _config_check(cfg: AppConfig) -> int:
     classroom, lockdown = validate_identities(cfg)
-    active = (classroom if cfg.mode == "classroom" else lockdown).active_rows()
+    doc = classroom if cfg.mode == "classroom" else lockdown
+    active = doc.active_rows()
     warnings = validate_windows_rows(
         classroom.active_rows() + lockdown.active_rows(),
         domain=cfg.rollout_windows_domain, root=cfg.rollout_windows_vm_directory,
         command="check-config", required=False,
     )
-    build = active_build_rows(cfg)
+    devices = validate_private_devices(cfg, classroom) if cfg.mode == "classroom" else None
+    build = active_build_rows(cfg, doc, devices=devices)
     deploy = select_rows(active, include=cfg.run.rollout_include, exclude=cfg.run.rollout_exclude)
     print("config.toml and assignment identities OK")
     print(f"  mode                    : {cfg.mode}")
@@ -109,8 +111,7 @@ def _config_check(cfg: AppConfig) -> int:
         print("WARN: no VMs selected for build")
     if not deploy:
         print("WARN: no VMs selected for rollout")
-    if cfg.mode == "classroom":
-        devices = validate_private_devices(cfg)
+    if devices is not None:
         counts: dict[str, int] = {}
         staged_vms = {row.vm for row in staged}
         for device in devices:

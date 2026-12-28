@@ -129,6 +129,20 @@ def image_artifacts(vm: str) -> ImageArtifacts:
     return ImageArtifacts(vm=vm)
 
 
+def pair_state(first: Path, second: Path) -> str:
+    """Finished pairs are regular files; missing pairs have neither path."""
+    paths = (first, second)
+    if all(p.is_file() and not p.is_symlink() for p in paths):
+        return "complete"
+    if all(not p.exists() and not p.is_symlink() for p in paths):
+        return "missing"
+    return "partial"
+
+
+def is_sha256(value: str) -> bool:
+    return _HEX64_RE.fullmatch(value) is not None
+
+
 def sha256_file(path: Path) -> str:
     h = hashlib.sha256()
     with path.open("rb") as f:
@@ -144,7 +158,7 @@ def _parse_sidecar_line(text: str, *, expected_filename: str) -> str:
 
     parts = lines[0].split(maxsplit=1)
     sha = parts[0].lower()
-    if not _HEX64_RE.fullmatch(sha):
+    if not is_sha256(sha):
         raise ValueError("checksum sidecar does not start with a valid SHA256")
 
     if len(parts) != 2:

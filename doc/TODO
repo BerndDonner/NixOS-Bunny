@@ -34,6 +34,19 @@ Remaining deployment acceptance (separate from the disposable lifecycle tests):
 - [ ] Validate native ARM64 (Apple Silicon/Fusion where applicable), VS Code, Arduino upload and serial monitor. Native hardware was not tested.
 - [ ] Monitor [nixpkgs #508743](https://github.com/NixOS/nixpkgs/issues/508743) monthly and check the actual Bunny nixpkgs pin/relevant release branch. Remove the local manifest and first-boot service only when native Repart handles store registration and an equivalent ordinary generation-based boot setup can be verified; otherwise retain the still-needed bootloader initialization. Use the bundled VM lifecycle smoke test before removal.
 
+## Legacy removal and shared validation
+
+- [x] Remove old Windows rollout cleanup and obsolete staging/workspace formats;
+  preserve the original rollout media for any remaining old-VM removal.
+- [x] Share artifact-pair, SHA256, staged-copy, Git root and Boot Entry checks,
+  reuse validated CSV snapshots and consolidate runtime settings and QEMU setup.
+- [x] Local Python regression suite (101 tests); shell syntax and simulated
+  QEMU command/UEFI-state checks on AMD64 and ARM64.
+- [ ] Real Nix evaluation and the next regular Golden/Bunny/Sharky pilot
+  (acceptance checks above) after this refactoring; do not repeat isolated
+  manual guest commands. Actual Windows ACLs and ARM64 hardware/USB are
+  still outside the local regression suite.
+
 ## Remaining cleanup
 
 - `elevator=noop` is still injected by the Nixpkgs `virtualisation.hypervGuest` module.

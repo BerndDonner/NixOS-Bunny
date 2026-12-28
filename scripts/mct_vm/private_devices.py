@@ -4,7 +4,7 @@ import csv
 from dataclasses import dataclass
 
 from .config import AppConfig
-from .csv_model import CsvRow, ID_RE, read_rollout_csv
+from .csv_model import CsvDocument, CsvRow, ID_RE, read_rollout_csv
 from .selection import select_rows
 
 
@@ -24,7 +24,7 @@ class PrivateDevice:
     artifact_format: str
 
 
-def validate_private_devices(cfg: AppConfig) -> list[PrivateDevice]:
+def validate_private_devices(cfg: AppConfig, doc: CsvDocument | None = None) -> list[PrivateDevice]:
     """Read and validate scripts/config/private-devices.csv.
 
     The file deliberately contains only two columns: id,profile.
@@ -56,8 +56,9 @@ def validate_private_devices(cfg: AppConfig) -> list[PrivateDevice]:
             f"{path}: line {header_line}: expected exact header 'id,profile'"
         )
 
-    classroom_rows = read_rollout_csv(cfg.classroom_assignments, host_prefix=cfg.classroom_prefix).active_rows()
-    known_vms = {row.vm for row in classroom_rows}
+    if doc is None:
+        doc = read_rollout_csv(cfg.classroom_assignments, host_prefix=cfg.classroom_prefix)
+    known_vms = {row.vm for row in doc.active_rows()}
 
     result: list[PrivateDevice] = []
     seen_pairs: dict[tuple[str, str], int] = {}
@@ -110,27 +111,23 @@ def validate_private_devices(cfg: AppConfig) -> list[PrivateDevice]:
     return result
 
 
-def active_build_rows(cfg: AppConfig) -> list[CsvRow]:
+def active_build_rows(
+    cfg: AppConfig, doc: CsvDocument | None = None, *, devices: list[PrivateDevice] | None = None,
+) -> list[CsvRow]:
     """Return the VM rows that should be built for the active architecture.
 
     Lockdown uses the exam assignments on both architectures. Classroom ARM64
     builds select only VMs with a private ARM64 profile. All builds apply the
     vms_include/vms_exclude filters afterwards.
     """
-    source = cfg.build_selection_file
-    if source == cfg.private_devices_file:
-        wanted_vms = {
-            device.vm
-            for device in validate_private_devices(cfg)
-            if device.arch == "arm64"
-        }
-        rows = [
-            row
-            for row in read_rollout_csv(cfg.classroom_assignments, host_prefix=cfg.classroom_prefix).active_rows()
-            if row.vm in wanted_vms
-        ]
-    else:
-        rows = read_rollout_csv(source, host_prefix=cfg.host_prefix).active_rows()
+    if doc is None:
+        doc = read_rollout_csv(cfg.assignments_file, host_prefix=cfg.host_prefix)
+    rows = doc.active_rows()
+    if cfg.mode == "classroom" and cfg.arch == "arm64":
+        if devices is None:
+            devices = validate_private_devices(cfg, doc)
+        wanted_vms = {device.vm for device in devices if device.arch == "arm64"}
+        rows = [row for row in rows if row.vm in wanted_vms]
 
     return select_rows(
         rows,

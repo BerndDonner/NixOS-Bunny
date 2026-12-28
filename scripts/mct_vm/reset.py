@@ -4,7 +4,7 @@ import shutil
 from datetime import datetime
 from pathlib import Path
 
-from .artifacts import image_artifacts
+from .artifacts import image_artifacts, pair_state
 from .config import AppConfig
 from .csv_model import require_fields
 from .golden import ensure_no_live_golden_session
@@ -79,7 +79,7 @@ def reset_vms(cfg: AppConfig) -> int:
 
 def reset_finalized_golden(cfg: AppConfig) -> int:
     ensure_no_live_golden_session()
-    if not (cfg.golden_image.is_file() and cfg.golden_vars.is_file()):
+    if pair_state(cfg.golden_image, cfg.golden_vars) != "complete":
         raise RuntimeError(
             "reset-finalized-golden requires the protected manual golden image + UEFI state to exist. "
             "Refusing to delete the finalized fallback when its source is missing."

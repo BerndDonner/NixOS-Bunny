@@ -131,6 +131,17 @@ class WorkflowTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, r"unknown key\(s\) in \[rollout\]: prepared_images_dir"):
             config.load_config(old_config)
 
+    def test_arm_selection_reuses_validated_classroom_snapshot(self):
+        cfg = replace(self.cfg, mode="classroom", arch="arm64")
+        classroom, _ = csv_model.validate_identities(cfg)
+        with patch.object(config, "CONFIG_DIR", self.root), \
+             patch.object(private_devices, "read_rollout_csv", side_effect=AssertionError("re-read")):
+            devices = private_devices.validate_private_devices(cfg, classroom)
+            self.assertEqual([r.vm for r in private_devices.active_build_rows(cfg, classroom)], ["bunny02"])
+            with patch.object(private_devices, "validate_private_devices", side_effect=AssertionError("re-read")):
+                self.assertEqual([r.vm for r in private_devices.active_build_rows(cfg, classroom, devices=devices)],
+                                 ["bunny02"])
+
     def test_selection_and_reset_isolation(self):
         with patch.object(config, "CONFIG_DIR", self.root):
             for mode, arch, wanted in (("classroom", "amd64", ["bunny01", "bunny02"]),

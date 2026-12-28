@@ -3,9 +3,9 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
-from .artifacts import image_artifacts, verify_checksum_sidecar, write_checksum_sidecar
+from .artifacts import image_artifacts, pair_state, verify_checksum_sidecar, write_checksum_sidecar
 from .config import AppConfig
-from .csv_model import CsvRow, require_fields
+from .csv_model import CsvRow, read_rollout_csv, require_fields
 from .private_devices import active_build_rows, validate_private_devices
 from .runtime import need_cmd
 
@@ -16,14 +16,17 @@ def warn(message: str) -> None:
 
 def _prepare_output_pair(*, image: Path, sidecar: Path, label: str, dry_run: bool) -> bool:
     """Return True when a valid finished compressed artifact already exists."""
-    if image.is_file() and sidecar.is_file():
+    state = pair_state(image, sidecar)
+    if state == "complete":
         sha = verify_checksum_sidecar(image, sidecar)
         print(f"{label} already complete; skip (sha256={sha})")
         return True
 
     # The checksum sidecar is the commit record. A lone image or sidecar is an
     # interrupted build and must not be mistaken for a finished artifact.
-    if image.exists() or sidecar.exists():
+    if state == "partial":
+        if any(p.is_symlink() or (p.exists() and not p.is_file()) for p in (image, sidecar)):
+            raise RuntimeError(f"{label}: expected regular compressed output files")
         print(f"{label} removing incomplete compressed output")
         if not dry_run:
             image.unlink(missing_ok=True)
@@ -124,7 +127,9 @@ def _build_qcow2_zst(cfg: AppConfig, row: CsvRow) -> None:
 
 
 def build_rollout_images(cfg: AppConfig) -> int:
-    rows = active_build_rows(cfg)
+    doc = read_rollout_csv(cfg.assignments_file, host_prefix=cfg.host_prefix)
+    devices = validate_private_devices(cfg, doc) if cfg.mode == "classroom" else []
+    rows = active_build_rows(cfg, doc, devices=devices)
     if not rows:
         source = cfg.build_selection_file
         warn(f"No VMs selected from {source}")
@@ -136,12 +141,13 @@ def build_rollout_images(cfg: AppConfig) -> int:
         qcow2 = artifacts.qcow2(cfg.vm_artifacts_dir)
         vars_file = artifacts.vars(cfg.vm_artifacts_dir)
 
-        if qcow2.is_file() != vars_file.is_file():
+        state = pair_state(qcow2, vars_file)
+        if state == "partial":
             raise RuntimeError(
                 f"Inconsistent finished VM artifacts for {row.vm}: expected QCOW2 and UEFI state together. "
                 "Run reset-vms to rebuild this VM cleanly."
             )
-        if not qcow2.is_file():
+        if state == "missing":
             raise FileNotFoundError(
                 f"Missing finished VM for {row.vm}: {qcow2}. Run build-vms first."
             )
@@ -159,7 +165,7 @@ def build_rollout_images(cfg: AppConfig) -> int:
     if cfg.mode == "classroom" and cfg.arch == "amd64":
         linux_private_vms = {
             device.vm
-            for device in validate_private_devices(cfg)
+            for device in devices
             if device.profile == "linux-amd64"
         }
         for row in rows:

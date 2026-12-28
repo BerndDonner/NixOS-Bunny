@@ -206,8 +206,8 @@ class LockdownBootEntryTests(unittest.TestCase):
                 result = subprocess.run(
                     ["bash", "-s", "--", str(esp), current],
                     input=("set -euo pipefail\nfail() { echo \"$*\" >&2; exit 1; }\n"
-                           + vm_build._lockdown_boot_validation_script()
-                           + 'verify_lockdown_boot_entries "$1" "$2"\n'),
+                           + vm_build.single_boot_entry_script()
+                           + 'verify_single_boot_entry "$1" "$2"\n'),
                     text=True, capture_output=True,
                 )
                 self.assertEqual(result.returncode == 0, expected, result.stdout + result.stderr)

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import re
 import tomllib
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -16,40 +16,19 @@ CONFIG_PATH = CONFIG_DIR / "config.toml"
 
 @dataclass(frozen=True)
 class RunConfig:
-    vms_include: tuple[str, ...]
-    vms_exclude: tuple[str, ...]
-    rollout_include: tuple[str, ...]
-    rollout_exclude: tuple[str, ...]
-    dry_run: bool
-    keep_failed_vm_running: bool
-    redeploy_even_if_current: bool
-    extra_diagnostics: bool
-    rollout_without_verification: bool
+    vms_include: tuple[str, ...] = ("*",)
+    vms_exclude: tuple[str, ...] = ()
+    rollout_include: tuple[str, ...] = ("*",)
+    rollout_exclude: tuple[str, ...] = ()
+    dry_run: bool = False
+    keep_failed_vm_running: bool = False
+    redeploy_even_if_current: bool = False
+    extra_diagnostics: bool = False
+    rollout_without_verification: bool = False
 
     def non_default_items(self) -> list[tuple[str, object]]:
-        defaults = {
-            "vms_include": ("*",),
-            "vms_exclude": (),
-            "rollout_include": ("*",),
-            "rollout_exclude": (),
-            "dry_run": False,
-            "keep_failed_vm_running": False,
-            "redeploy_even_if_current": False,
-            "extra_diagnostics": False,
-            "rollout_without_verification": False,
-        }
-        current = {
-            "vms_include": self.vms_include,
-            "vms_exclude": self.vms_exclude,
-            "rollout_include": self.rollout_include,
-            "rollout_exclude": self.rollout_exclude,
-            "dry_run": self.dry_run,
-            "keep_failed_vm_running": self.keep_failed_vm_running,
-            "redeploy_even_if_current": self.redeploy_even_if_current,
-            "extra_diagnostics": self.extra_diagnostics,
-            "rollout_without_verification": self.rollout_without_verification,
-        }
-        return [(key, value) for key, value in current.items() if value != defaults[key]]
+        return [(f.name, getattr(self, f.name)) for f in fields(self)
+                if getattr(self, f.name) != f.default]
 
 
 @dataclass(frozen=True)
@@ -368,21 +347,8 @@ def load_config(path: Path = CONFIG_PATH) -> AppConfig:
         "rollout",
         {"staging_dir", "windows_vm_directory", "windows_domain"},
     )
-    run = _table(
-        data,
-        "run",
-        {
-            "vms_include",
-            "vms_exclude",
-            "rollout_include",
-            "rollout_exclude",
-            "dry_run",
-            "keep_failed_vm_running",
-            "redeploy_even_if_current",
-            "extra_diagnostics",
-            "rollout_without_verification",
-        },
-    )
+    run_fields = fields(RunConfig)
+    run = _table(data, "run", {f.name for f in run_fields})
 
     mode = _required_str(workflow, "mode", "workflow").lower()
     if mode not in {"classroom", "lockdown"}:
@@ -446,17 +412,11 @@ def load_config(path: Path = CONFIG_PATH) -> AppConfig:
             rollout, "windows_vm_directory", "rollout"
         ),
         rollout_windows_domain=_required_str(rollout, "windows_domain", "rollout"),
-        run=RunConfig(
-            vms_include=_string_list(run, "vms_include", "run", ("*",)),
-            vms_exclude=_string_list(run, "vms_exclude", "run", ()),
-            rollout_include=_string_list(run, "rollout_include", "run", ("*",)),
-            rollout_exclude=_string_list(run, "rollout_exclude", "run", ()),
-            dry_run=_bool(run, "dry_run", "run", False),
-            keep_failed_vm_running=_bool(run, "keep_failed_vm_running", "run", False),
-            redeploy_even_if_current=_bool(run, "redeploy_even_if_current", "run", False),
-            extra_diagnostics=_bool(run, "extra_diagnostics", "run", False),
-            rollout_without_verification=_bool(run, "rollout_without_verification", "run", False),
-        ),
+        run=RunConfig(**{
+            f.name: (_bool if isinstance(f.default, bool) else _string_list)(
+                run, f.name, "run", f.default)
+            for f in run_fields
+        }),
     )
 
     for mode in ("classroom", "lockdown"):

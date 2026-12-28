@@ -115,6 +115,13 @@ class SecureRolloutTests(unittest.TestCase):
         self.patches['remote_sha256_best_effort'].assert_not_called()
         self.patches['remote_unpack_via_schtasks'].assert_not_called()
 
+    def test_malformed_expected_digest_never_contacts_remote(self):
+        for invalid in ("[" + SHA + "]", SHA[:32] + "-" + SHA[32:], SHA[:-1]):
+            with self.subTest(digest=invalid), self.assertRaisesRegex(ValueError, "Invalid image name or expected SHA"):
+                self.run_deploy(expected_sha=invalid)
+        self.patches["ping_host"].assert_not_called()
+        self.layout.initialize.assert_not_called()
+
     def test_dry_run_never_contacts_remote(self):
         self.run_deploy(dry_run=True)
         self.layout.initialize.assert_not_called()

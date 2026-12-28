@@ -9,6 +9,9 @@ import tarfile
 from datetime import datetime
 from pathlib import Path, PurePosixPath
 
+from repo_common import assert_git_repo_root, git
+
+from .artifacts import pair_state
 from .boot import repart_ready_script
 from .config import AppConfig, REPO_ROOT
 from .runtime import (
@@ -62,18 +65,8 @@ def verify_qcow2_capacity(image: Path, *, size_gib: int) -> None:
     print(f"Logical QCOW2 capacity verified: {size_gib} GiB")
 
 
-def _pair_state(image: Path, vars_file: Path) -> str:
-    have_image = image.is_file()
-    have_vars = vars_file.is_file()
-    if have_image and have_vars:
-        return "complete"
-    if not have_image and not have_vars:
-        return "missing"
-    return "partial"
-
-
 def _require_no_partial_pair(image: Path, vars_file: Path, *, label: str) -> str:
-    state = _pair_state(image, vars_file)
+    state = pair_state(image, vars_file)
     if state == "partial":
         raise RuntimeError(
             f"Inconsistent {label}: expected image and UEFI state together:\n"
@@ -135,30 +128,11 @@ def ensure_no_live_golden_session() -> None:
     )
 
 
-def _git_capture(*args: str) -> str:
-    proc = subprocess.run(
-        ["git", "-C", str(REPO_ROOT), *args],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        check=False,
-    )
-    if proc.returncode != 0:
-        detail = (proc.stderr or proc.stdout).strip()
-        suffix = f"\nGit said: {detail}" if detail else ""
-        raise RuntimeError(
-            f"Could not inspect the NixOS-Bunny Git repository with: git {' '.join(args)}{suffix}"
-        )
-    return proc.stdout.strip()
-
-
 def require_clean_published_source(cfg: AppConfig, *, command: str) -> str:
     """Return the exact published NixOS-Bunny revision for a build."""
 
-    if _git_capture("rev-parse", "--is-inside-work-tree") != "true":
-        raise RuntimeError(f"{command} requires {REPO_ROOT} to be a Git working tree.")
-
-    status = _git_capture("status", "--porcelain=v1", "--untracked-files=all")
+    assert_git_repo_root(REPO_ROOT)
+    status = git(REPO_ROOT, "status", "--porcelain=v1", "--untracked-files=all")
     if status:
         raise RuntimeError(
             f"{command} requires a clean NixOS-Bunny checkout.\n"
@@ -166,7 +140,7 @@ def require_clean_published_source(cfg: AppConfig, *, command: str) -> str:
             "Commit and push the exact intended configuration before building."
         )
 
-    local_head = _git_capture("rev-parse", "HEAD")
+    local_head = git(REPO_ROOT, "rev-parse", "HEAD")
     remote = cfg.nixos_bunny_bootstrap_repo
     proc = subprocess.run(
         ["git", "ls-remote", "--exit-code", remote, "HEAD"],

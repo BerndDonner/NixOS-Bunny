@@ -12,7 +12,6 @@ import base64
 import json
 import datetime as _dt
 import os
-import re
 import subprocess
 import sys
 import tempfile
@@ -20,16 +19,13 @@ import time
 from pathlib import Path
 from typing import Optional, Dict
 
-from .artifacts import image_artifacts, read_checksum_sidecar, sha256_file
+from .artifacts import image_artifacts, is_sha256, read_checksum_sidecar, sha256_file
 from .assignments import is_encrypted_assignment
 from .config import AppConfig, SCRIPTS_ROOT
 from .csv_model import CsvRow, read_rollout_csv
 from .selection import select_rows
 from .stage import validate_staged_medium
 from .windows_acl import Layout, validate_account, validate_root, validate_windows_rows
-
-_HEX64_RE = re.compile(r"^[0-9A-Fa-f]{64}$")
-
 
 # ------------------------
 # Logging / helpers
@@ -97,10 +93,6 @@ def robocopy_one(
         err = (p.stderr or "").strip()
         snippet = "\n".join([x for x in [out, err] if x][:8])
         raise RuntimeError(f"robocopy failed rc={rc}\n{snippet}")
-
-
-def normalize_sha(s: str) -> str:
-    return re.sub(r"[^0-9a-fA-F]", "", s).lower()
 
 
 def read_text_file(path: str) -> Optional[str]:
@@ -178,6 +170,14 @@ def run_remote_task(*, pc: str, kind: str, component: str, exe: str,
 # Hashing (normal mode)
 # ------------------------
 
+def _hash_from_output(output: str) -> str | None:
+    for line in output.splitlines():
+        candidate = line.strip().replace(" ", "")
+        if is_sha256(candidate):
+            return candidate.lower()
+    return None
+
+
 def certutil_sha256_unc(path: str, *, dry_run: bool) -> str:
     """
     Expensive fallback: run certutil locally against a UNC path (reads file over the network).
@@ -188,10 +188,8 @@ def certutil_sha256_unc(path: str, *, dry_run: bool) -> str:
     p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
     if p.returncode != 0:
         raise RuntimeError(f"certutil failed rc={p.returncode}: {(p.stderr or '').strip()}")
-    for line in (p.stdout or "").splitlines():
-        s = line.strip().replace(" ", "")
-        if _HEX64_RE.match(s):
-            return s.lower()
+    if digest := _hash_from_output(p.stdout or ""):
+        return digest
     raise RuntimeError("certutil output did not contain a 64-hex SHA256 line")
 
 
@@ -217,12 +215,9 @@ def remote_sha256_best_effort(
             run_remote_task(pc=pc, kind=kind, component=filename, exe=exe,
                             arguments=args, cwd=target_dir, timeout_sec=timeout_sec,
                             poll_sec=poll_sec, logfile=logfile, guard_dir=target_dir)
-            output = read_text_file(unc_out) or ""
-            for line in output.splitlines():
-                candidate = line.strip().replace(" ", "")
-                if _HEX64_RE.fullmatch(candidate):
-                    Path(unc_out).unlink(missing_ok=True)
-                    return candidate.lower()
+            if digest := _hash_from_output(read_text_file(unc_out) or ""):
+                Path(unc_out).unlink(missing_ok=True)
+                return digest
             log("WARN", f"{kind} did not return a valid hash", logfile=logfile)
         except RemoteCommandFailed as exc:
             log("WARN", str(exc), logfile=logfile)
@@ -415,8 +410,8 @@ def deploy_one(
     marker_path = unc_zst + marker_ext
     deployed_marker = Path(unc_zst + ".deployed.sha256")
     unc_vmdk = _win_join(unc_target, f"{vm}.vmdk")
-    exp = normalize_sha(expected_sha)
-    if len(exp) != 64 or filename != f"{vm}.vmdk.zst":
+    exp = expected_sha.lower()
+    if not is_sha256(exp) or filename != f"{vm}.vmdk.zst":
         raise ValueError("Invalid image name or expected SHA")
     log("INFO", f"Deploy {pc} -> {layout.root}\\{vm} ({windows_domain}\\{windows_user})", logfile=logfile)
     if debug:

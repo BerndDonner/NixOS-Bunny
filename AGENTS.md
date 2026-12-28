@@ -87,6 +87,20 @@ Bei Fragen zur Systemkonfiguration von `kitty` kannst du die vollständige NixOS
 - Wiederaufnahme, First-Boot-Initialisierung, aktuelle Cleanup-Funktionen
   und Schutzprüfungen sind keine Legacy-Unterstützung.
 
+## Gemeinsame Validierungen
+
+- Dateipaare (QCOW2/UEFI, Export/Checksum) über `artifacts.pair_state`
+  prüfen. Fertige VM-Paare bei inkonsistentem Zustand ablehnen; nur
+  unvollständige reguläre Exportdateien dürfen neu erzeugt werden.
+  Symlinks und Verzeichnisse sind keine gültigen Image-Artefakte.
+- SHA256-Syntax, Git-Repository-Wurzel und Boot-Eintrag gemeinsam prüfen;
+  fachliche Grenzen wie Bootstrap-HEAD, Mirror-Branch, Windows-ACLs und
+  Lockdown-/Classroom-Anforderungen getrennt behandeln. Beim Staging
+  Ziel-Checksum gegen den bereits geprüften Quellstand vergleichen.
+- Bereits validierte CSV-Dokumente innerhalb desselben Befehls wiederverwenden.
+  Keine befehlsübergreifenden Caches oder zusätzliche Validierungs-Frameworks.
+  `RunConfig` definiert die Defaults für Parsing und Statusausgabe.
+
 ## Repository-Inventar und VM-Auswahl
 
 - `scripts/config/config.toml` ist die einzige Semester-Vorauswahl:

@@ -300,6 +300,23 @@ esac
 # --- Architecture-specific QEMU + UEFI setup ---
 QEMU_CMD=()
 
+prepare_vars() {
+  if [[ "$SNAPSHOT" -eq 0 ]]; then
+    VARS_FD="${VARS_FD:-${DISK_QCOW2%.*}.$1.fd}"
+    if [[ ! -e "$VARS_FD" ]]; then
+      cp "$FW_VARS_TEMPLATE" "$VARS_FD"
+      chmod u+w "$VARS_FD"
+    fi
+    [[ -w "$VARS_FD" ]] || die "UEFI VARS file is not writable: $VARS_FD"
+  fi
+}
+
+if [[ "$ACCEL" == "kvm" ]]; then
+  ACCEL_ARGS=(-accel kvm -cpu host)
+else
+  ACCEL_ARGS=(-accel "tcg,thread=multi" -cpu max)
+fi
+
 if [[ "$ARCH" == "amd64" ]]; then
   OVMF_FV="$(nix eval --raw nixpkgs#OVMF.fd.outPath)/FV"
   FW_CODE="$OVMF_FV/OVMF_CODE.fd"
@@ -308,23 +325,7 @@ if [[ "$ARCH" == "amd64" ]]; then
   [[ -r "$FW_CODE" ]] || die "OVMF_CODE.fd not found: $FW_CODE"
   [[ -r "$FW_VARS_TEMPLATE" ]] || die "OVMF_VARS.fd not found: $FW_VARS_TEMPLATE"
 
-  if [[ "$SNAPSHOT" -eq 0 ]]; then
-    if [[ -z "$VARS_FD" ]]; then
-      VARS_FD="${DISK_QCOW2%.*}.OVMF_VARS.fd"
-    fi
-
-    if [[ ! -e "$VARS_FD" ]]; then
-      cp "$FW_VARS_TEMPLATE" "$VARS_FD"
-      chmod u+w "$VARS_FD"
-    fi
-    [[ -w "$VARS_FD" ]] || die "UEFI VARS file is not writable: $VARS_FD"
-  fi
-
-  if [[ "$ACCEL" == "kvm" ]]; then
-    ACCEL_ARGS=(-accel kvm -cpu host)
-  else
-    ACCEL_ARGS=(-accel "tcg,thread=multi" -cpu max)
-  fi
+  prepare_vars OVMF_VARS
 
   QEMU_CMD=(
     "$QEMU_BIN"
@@ -399,23 +400,7 @@ else
   [[ -n "$FW_VARS_TEMPLATE" ]] || \
     die "AArch64 UEFI VARS template not found in $QEMU_DATADIR"
 
-  if [[ "$SNAPSHOT" -eq 0 ]]; then
-    if [[ -z "$VARS_FD" ]]; then
-      VARS_FD="${DISK_QCOW2%.*}.AARCH64_VARS.fd"
-    fi
-
-    if [[ ! -e "$VARS_FD" ]]; then
-      cp "$FW_VARS_TEMPLATE" "$VARS_FD"
-      chmod u+w "$VARS_FD"
-    fi
-    [[ -w "$VARS_FD" ]] || die "AArch64 UEFI VARS file is not writable: $VARS_FD"
-  fi
-
-  if [[ "$ACCEL" == "kvm" ]]; then
-    ACCEL_ARGS=(-accel kvm -cpu host)
-  else
-    ACCEL_ARGS=(-accel "tcg,thread=multi" -cpu max)
-  fi
+  prepare_vars AARCH64_VARS
 
   ARM_DISK_DRIVE="file=$DISK_QCOW2,if=none,id=disk0,format=qcow2"
   if [[ "$DISCARD" -eq 1 ]]; then
