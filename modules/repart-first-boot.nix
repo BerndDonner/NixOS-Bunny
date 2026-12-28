@@ -4,7 +4,7 @@
   # Repart images initially contain the complete store closure but not its
   # database. Follow the registration sequence of nixpkgs' sd-image.nix;
   # see https://github.com/NixOS/nixpkgs/issues/508743.
-  # Already installed Disko/qemu-efi/Repart images without a manifest skip it.
+  # Subsequent boots without a manifest skip it.
   systemd.services.mct-repart-first-boot = {
     description = "Initialize the Repart image's Nix store and boot generation";
     unitConfig = {

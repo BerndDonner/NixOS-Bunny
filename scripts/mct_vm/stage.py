@@ -61,11 +61,9 @@ def _validate_destination(destination: Path) -> None:
 # modules explicitly, rather than copying the development working tree.
 DEPLOYMENT_FILES = (
     "scripts/mct-vm.py",
-    "scripts/cleanup-legacy.py",
     "scripts/config/config.toml",
     "scripts/tools/zstd.exe",
     "doc/README_rollout.md",
-    "doc/README_cleanup_legacy.md",
     *(f"scripts/mct_vm/{name}" for name in (
         "__init__.py", "artifacts.py", "assignments.py", "boot.py", "cleanup.py", "cli.py", "config.py",
         "csv_model.py", "golden.py", "images.py", "learning_path.py",
@@ -76,7 +74,7 @@ DEPLOYMENT_FILES = (
 )
 _STAGED_DIRS = {"scripts", "doc", "images", "private", "logs"}
 _STAMP = "ROLLOUT-STAGED.txt"
-_IMAGE_NAME = re.compile(r"[a-z][a-z0-9-]*[0-9]{2}(?:-lockdown)?\.(?:vmdk|qcow2)\.zst(?:\.sha256)?")
+_IMAGE_NAME = re.compile(r"[a-z][a-z0-9-]*[0-9]{2}\.vmdk\.zst(?:\.sha256)?")
 
 
 def _validate_medium_layout(destination: Path) -> None:

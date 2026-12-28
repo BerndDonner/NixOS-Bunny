@@ -55,8 +55,7 @@ copied to the SSD, Git repository, or guest. Keep the private plaintext input
 only as long as needed for this initialization.
 
 `stage-rollout` decrypts the two lists into the private rollout SSD and adjusts
-only its copied `config.toml`. The Windows PC does not need SOPS or age. The
-separate legacy cleanup utility uses those staged plaintext lists too.
+only its copied `config.toml`. The Windows PC does not need SOPS or age.
 
 Removing the old CSV and generated host files from the current tree does not
 remove their contents from historical Git commits, clones or older images.

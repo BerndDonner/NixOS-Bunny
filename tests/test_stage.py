@@ -61,10 +61,14 @@ class StageTests(unittest.TestCase):
             images.mkdir()
             (images / "sharky00.vmdk.zst").touch()
             stage._validate_medium_layout(root)
-            (images / "notes.txt").touch()
-            with self.assertRaisesRegex(ValueError, "Unexpected image entry"):
-                stage._validate_medium_layout(root)
-            self.assertTrue((images / "notes.txt").exists())
+            for name in ("notes.txt", "sharky00-lockdown.vmdk.zst", "bunny00.qcow2.zst"):
+                with self.subTest(name=name):
+                    unknown = images / name
+                    unknown.touch()
+                    with self.assertRaisesRegex(ValueError, "Unexpected image entry"):
+                        stage._validate_medium_layout(root)
+                    self.assertTrue(unknown.exists())
+                    unknown.unlink()
 
     def test_completion_marker_and_complete_image_set(self):
         with tempfile.TemporaryDirectory() as temp:

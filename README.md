@@ -713,6 +713,14 @@ sudo systemctl restart mct-bootstrap-nixos-bunny.service
 - `scripts/flake.nix` — separate development shell for the management tools
 - `scripts/config/rollout-bunny.sops.csv`, `scripts/config/rollout-sharky.sops.csv` — encrypted assignment inputs
 
+## Current rollout format
+
+Only the current image and staging formats are supported. Keep each rollout
+in its own SSD directory. Old installations can be retired using the scripts
+saved with their original rollout; new media do not include legacy cleanup
+or migration tools. Current cleanup, interrupted-build recovery and safety
+checks remain supported.
+
 ## Image Build (Repart, AMD64 and ARM64)
 
 Both architectures use the same `modules/repart-image.nix` builder, with

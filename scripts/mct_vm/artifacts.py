@@ -42,12 +42,6 @@ class ImageArtifacts:
         return f"{self.stem}.building.OVMF_VARS.fd"
 
     @property
-    def vmdk_name(self) -> str:
-        # Legacy/intermediate name. New builds use building_vmdk_name and remove
-        # the VMDK after successful compression.
-        return f"{self.stem}.vmdk"
-
-    @property
     def building_vmdk_name(self) -> str:
         return f"{self.stem}.building.vmdk"
 
@@ -87,9 +81,6 @@ class ImageArtifacts:
     def building_vars(self, base: Path) -> Path:
         return base / self.building_vars_name
 
-    def vmdk(self, base: Path) -> Path:
-        return base / self.vmdk_name
-
     def building_vmdk(self, base: Path) -> Path:
         return base / self.building_vmdk_name
 
@@ -121,7 +112,6 @@ class ImageArtifacts:
 
     def rollout_paths(self, base: Path) -> tuple[Path, ...]:
         return (
-            self.vmdk(base),
             self.building_vmdk(base),
             self.compressed(base),
             self.building_compressed(base),

@@ -48,7 +48,7 @@ Bei Fragen zur Systemkonfiguration von `kitty` kannst du die vollständige NixOS
   Profil bei Wiederholung behalten, regulären systemd-boot installieren.
   Gemeinsamer Boot-Eintrag-Check (auch Sharky/Golden) prüft genau einen Eintrag
   mit eindeutigem init= zum aktuellen System, ohne Bootstrap oder UKI.
-  Erst dann Manifest löschen; alte installierte Images ohne Manifest
+  Erst dann Manifest löschen; spätere Boots ohne Manifest
   überspringen den Service. Nach Fix von nixpkgs #508743 nur die wirklich
   ersetzten Initialisierungsschritte entfernen.
 - Historischer Teststand vom 27.12.2026 (nixpkgs a70507a, systemd 262.2):
@@ -76,6 +76,16 @@ Bei Fragen zur Systemkonfiguration von `kitty` kannst du die vollständige NixOS
   vorhandene Golden-Images behalten. Sharkys Abschlussprüfung darf sich
   nicht auf `nixos-generation-*` verlassen (26.11 verwendet Hash-Namen).
   Keine GUI/USB- oder Lockdown-Freigabe allein aufgrund des Lifecycle-Tests.
+
+## Keine Migration alter Rollouts
+
+- Neue Rollouts verwenden ausschließlich die aktuellen Image- und
+  Staging-Formate. Keine Legacy-Parser, Fallbacks oder Migrationswerkzeuge
+  dafür pflegen. Alte Rollouts bleiben in getrennten Verzeichnissen auf
+  der Rollout-SSD; für ihre einmalige Löschung die dort abgelegten Skripte
+  verwenden. Unbekannte Dateien beim Staging ablehnen, nicht löschen.
+- Wiederaufnahme, First-Boot-Initialisierung, aktuelle Cleanup-Funktionen
+  und Schutzprüfungen sind keine Legacy-Unterstützung.
 
 ## Repository-Inventar und VM-Auswahl
 

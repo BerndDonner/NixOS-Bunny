@@ -46,17 +46,18 @@ class ProvisioningTests(unittest.TestCase):
         (self.source / "_config/setup.sh").write_text('if [[ "$1" == --student ]]; then git config --local mct.student "$2"; fi\nprintf "%s\\n" "$(git branch --show-current)" > "$HOME/setup-ran"\n')
         self.commit("setup")
 
-    def provision(self, mode, branch, *, success=True):
+    def provision(self, mode, branch, *, success=True, shared=()):
         bundle = self.root / "repo.bundle"
         self.git("-C", self.source, "bundle", "create", bundle, "--all")
         name = "MCT_I3A" if mode == "classroom" else "SA1_I3A"
+        workspace = {"folders": [{"path": path} for path in (name, *shared)]}
         # Build fixtures need an author, but the provisioned guest must get
         # its author exclusively from the runtime include.
         for key in ("user.name", "user.email"):
             subprocess.run(["git", "config", "--global", "--unset-all", key], env=self.env, check=False)
         result = subprocess.run(
             ["bash", "-s", "--", mode, name, branch, "I3A", "student", "Test Student",
-             "test@example.invalid", str(bundle), str(self.remote)],
+             "test@example.invalid", str(bundle), str(self.remote), json.dumps(workspace)],
             input=vm_build._provision_repo_script(), env=self.env, capture_output=True, text=True,
         )
         if success:
@@ -68,7 +69,7 @@ class ProvisioningTests(unittest.TestCase):
             if mode == "classroom":
                 self.assertEqual(self.git("-C", self.home / name, "config", "--local", "--get", "mct.student"), "student")
             self.assertEqual(json.loads((self.home / "MCT.code-workspace").read_text()),
-                             {"folders": [{"path": name}]})
+                             workspace)
         else:
             self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
         return self.home / name
@@ -163,6 +164,9 @@ class ProvisioningTests(unittest.TestCase):
         self.git("-C", checkout, "push")
         self.assertEqual((self.home / "setup-ran").read_text().strip(), "student")
 
+    def test_workspace_preserves_shared_repositories(self):
+        self.provision("lockdown", "master", shared=("reference", "shared"))
+
     def test_classroom_requires_setup(self):
         self.provision("classroom", "student", success=False)
 
@@ -181,13 +185,12 @@ class LockdownBootEntryTests(unittest.TestCase):
         valid = f"title NixOS\noptions init={current}/init quiet\n"
         outdated = f"title NixOS\noptions init={old}/init quiet\n"
         cases = (
-            ("legacy", {"nixos-generation-1.conf": valid}, False, True),
             ("hashed", {hashed_entry: valid}, False, True),
             ("boot counter", {hashed_entry.removesuffix(".conf") + "+3-1.conf": valid}, False, True),
             ("missing", {}, False, False),
             ("old generation", {hashed_entry: outdated}, False, False),
             ("ambiguous init", {hashed_entry: valid.rstrip() + f" init={old}/init\n"}, False, False),
-            ("extra entry", {hashed_entry: valid, "nixos-generation-1.conf": outdated}, False, False),
+            ("extra entry", {hashed_entry: valid, "nixos-" + "b" * 64 + ".conf": outdated}, False, False),
             ("bootstrap", {"nixos-bootstrap.conf": valid}, False, False),
             ("UKI", {hashed_entry: valid}, True, False),
         )

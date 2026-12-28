@@ -39,7 +39,7 @@ EOF
 - [ ] Open with System Editor installieren.
 - [ ] ATmega328P-Datenblatt aus VS Code heraus in Okular öffnen.
 - [ ] VS Code nach der Extension-Installation vollständig schließen und erneut über das KDE-Menü starten (beide native Patcher laufen beim Start).
-- [ ] `~/MCT.code-workspace` öffnen und Workspace Trust bestätigen.
+- [ ] `~/MCT.code-workspace` öffnen, konfigurierte Repositories prüfen und Workspace Trust bestätigen.
 
 ## Arduino
 

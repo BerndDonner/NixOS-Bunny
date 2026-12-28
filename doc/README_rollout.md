@@ -120,7 +120,8 @@ emergency manifest instead of claiming normal remote verification.
 The configured root must be a normal direct child of `C:\`; all paths derive
 from `windows_vm_directory`. New installations use `C:\MCT_VMS`. The old
 `C:\Virtual_Machines` layout is never migrated, modified or used by rollout.
-Use the independent legacy cleanup script when appropriate.
+Retire old installations separately using the tools saved with their original
+rollout medium. Do not mix rollout generations in one staging directory.
 
 ```
 C:\MCT_VMS\tools\zstd.exe

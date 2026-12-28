@@ -114,7 +114,7 @@ full_name=$6
 email=$7
 bundle_path=$8
 forgejo_url=$9
-workspace=${10:-}
+workspace=${10}
 repo_dir="$HOME/$repo"
 
 fail() { echo "ERROR: $*" >&2; exit 1; }
@@ -189,11 +189,7 @@ elif [[ "$mode" == lockdown && -f _config/setup.sh ]]; then
     bash _config/setup.sh
 fi
 
-if [[ -n "$workspace" ]]; then
-    printf '%s\n' "$workspace" > "$HOME/MCT.code-workspace"
-else
-    jq -n --arg repo "$repo" '{folders: [{path: $repo}]}' > "$HOME/MCT.code-workspace"
-fi
+printf '%s\n' "$workspace" > "$HOME/MCT.code-workspace"
 [[ "$(git branch --show-current)" == "$branch" ]] || fail "wrong Git branch"
 [[ "$(git remote)" == origin ]] || fail "finished repository must contain only origin"
 [[ "$(git remote get-url origin)" == "$forgejo_url" ]] || fail "wrong origin URL"
@@ -216,7 +212,7 @@ vm=$2
 repo=$3
 branch=$4
 student=$5
-workspace=${6:-}
+workspace=$6
 repo_dir="$HOME/$repo"
 fail() { echo "ERROR: $*" >&2; exit 1; }
 
@@ -228,12 +224,7 @@ command -v chromium >/dev/null || fail "Chromium command is missing"
 [[ -d "$repo_dir/.git" ]] || fail "repository is missing"
 cd "$repo_dir"
 [[ "$(git branch --show-current)" == "$branch" ]] || fail "wrong Git branch"
-if [[ -n "$workspace" ]]; then
-    jq -e --argjson expected "$workspace" '. == $expected' "$HOME/MCT.code-workspace" >/dev/null || fail "wrong MCT.code-workspace"
-else
-    jq -e --arg repo "$repo" '.folders == [{"path": $repo}] and ((keys | sort) == ["folders"])' \
-        "$HOME/MCT.code-workspace" >/dev/null || fail "wrong MCT.code-workspace"
-fi
+jq -e --argjson expected "$workspace" '. == $expected' "$HOME/MCT.code-workspace" >/dev/null || fail "wrong MCT.code-workspace"
 
 if [[ "$mode" == classroom ]]; then
     [[ "$(git config --local --get mct.student)" == "$student" ]] || fail "wrong repository-local student identity"

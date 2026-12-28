@@ -11,8 +11,7 @@ verify_single_boot_entry() (
     [[ "${#ukis[@]}" -eq 0 ]] || fail "unexpected UKI on the ESP"
     [[ "${entries[0]##*/}" != nixos-bootstrap.conf ]] || fail "initial Repart boot entry remains"
 
-    # NixOS 26.11 uses content-hash filenames; older versions use generation
-    # numbers. Accept either, but require one unambiguous init= for this system.
+    # Require one unambiguous init= for this system, independent of the filename.
     awk -v expected="init=$current_system/init" '
         $1 == "options" { for (i = 2; i <= NF; i++) if ($i ~ /^init=/) {
             count++; if ($i == expected) matched++
