@@ -1,6 +1,10 @@
 from __future__ import annotations
 
 import sys
+from contextlib import contextmanager, nullcontext
+from pathlib import Path
+import os
+import tempfile
 
 from .assignments import edit_assignments
 from .cleanup import cleanup_rollout
@@ -25,7 +29,22 @@ from .runtime import verify_provisioning_key_pair
 from .stage import selected_stage_rows, stage_rollout
 
 
-SSH_SETUP_COMMANDS = {"build-golden", "finalize-golden", "build-vms"}
+SSH_SETUP_COMMANDS = {"build-golden", "manual-golden", "finalize-golden", "build-vms"}
+
+
+@contextmanager
+def build_lock():
+    # A single host forwarding port is shared even across repository checkouts.
+    import fcntl
+
+    path = Path(tempfile.gettempdir()) / f"mct-vm-{os.getuid()}-2222.lock"
+    with path.open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise RuntimeError("Another MCT VM build command is running.") from exc
+        yield
+
 
 
 PIPELINE = (
@@ -201,7 +220,9 @@ def main(argv: list[str] | None = None) -> int:
             "reset-vms": reset_vms,
             "reset-rollout-images": reset_rollout_images,
         }
-        result = handlers[command](cfg)
+        needs_lock = command in (set(PIPELINE[1:-1]) | set(RESET_COMMANDS) | {"vm-smoke-test"})
+        with build_lock() if needs_lock and sys.platform == "linux" and not cfg.run.dry_run else nullcontext():
+            result = handlers[command](cfg)
         if result == 0 and not cfg.run.dry_run:
             _print_next_step(command, cfg)
         return result

@@ -605,7 +605,7 @@ def build_vms(cfg: AppConfig) -> int:
                 built_count += 1
                 print(f"[{vm}] DONE -> {disk.name}")
 
-            except Exception:
+            except (Exception, KeyboardInterrupt):
                 print(f"[{vm}] FAILED — see {vm_log} and {qemu_log}", file=sys.stderr)
                 if cfg.run.keep_failed_vm_running:
                     print(f"[{vm}] QEMU left running for inspection on 127.0.0.1:2222.", file=sys.stderr)
@@ -613,7 +613,7 @@ def build_vms(cfg: AppConfig) -> int:
                     try:
                         subprocess.run([*ssh_base(cfg.preparation_host_key), "sudo systemctl poweroff"], check=False)
                         qemu.wait(timeout=20)
-                    except Exception:
+                    except (Exception, KeyboardInterrupt):
                         stop_qemu(qemu)
                 raise
 

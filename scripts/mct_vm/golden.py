@@ -15,6 +15,7 @@ from .artifacts import pair_state
 from .boot import repart_ready_script
 from .config import AppConfig, REPO_ROOT
 from .runtime import (
+    check_ssh_port_free,
     copy_qcow2,
     copy_plain,
     pid_alive,
@@ -120,6 +121,7 @@ def _clear_session() -> None:
 def ensure_no_live_golden_session() -> None:
     session = _read_live_session()
     if session is None:
+        check_ssh_port_free()
         return
     pid, image, _vars = session
     raise RuntimeError(
@@ -429,6 +431,7 @@ def build_golden(cfg: AppConfig) -> int:
     )
 
     try:
+        _write_session(image=cfg.golden_preparing_image, vars_file=cfg.golden_preparing_vars, pid=prep_qemu.pid)
         print("Waiting for provisioning SSH in isolated headless boot...")
         wait_for_ssh_service(qemu=prep_qemu)
         verify_ssh_login(cfg.preparation_host_key)
@@ -566,6 +569,7 @@ def finalize_golden(cfg: AppConfig) -> int:
         discard=True,
     )
     try:
+        _write_session(image=cfg.golden_finalizing_image, vars_file=cfg.golden_finalizing_vars, pid=qemu.pid)
         wait_for_ssh_service(qemu=qemu)
         verify_ssh_login(cfg.preparation_host_key)
         _clean_manual_user_traces(cfg)
@@ -583,8 +587,8 @@ def finalize_golden(cfg: AppConfig) -> int:
         print(f"Golden image finalized successfully: {cfg.golden_finalized_image}")
         print(f"Protected manual source remains unchanged: {cfg.golden_image}")
         return 0
-    except Exception:
-        if cfg.run.keep_failed_vm_running:
+    except (Exception, KeyboardInterrupt):
+        if cfg.run.keep_failed_vm_running and qemu.poll() is None:
             print(f"Golden VM left running for diagnosis (pid {qemu.pid}).", file=sys.stderr)
             _write_session(
                 image=cfg.golden_finalizing_image,

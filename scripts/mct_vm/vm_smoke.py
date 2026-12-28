@@ -239,7 +239,7 @@ def vm_smoke_test(cfg: AppConfig) -> int:
                 boot("4/4: cold boot after garbage collection")
                 check(target, 1, "inactive")
                 shutdown()
-            except Exception:
+            except (Exception, KeyboardInterrupt):
                 if qemu is not None and qemu.poll() is None:
                     try:
                         _guest(cfg, _DIAGNOSE, timeout=60)

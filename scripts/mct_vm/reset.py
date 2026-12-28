@@ -54,6 +54,7 @@ def _remove_all_downstream(cfg: AppConfig) -> None:
 
 
 def reset_rollout_images(cfg: AppConfig) -> int:
+    ensure_no_live_golden_session()
     vms = _selected_vms(cfg)
     if not vms:
         source = cfg.build_selection_file
@@ -66,6 +67,7 @@ def reset_rollout_images(cfg: AppConfig) -> int:
 
 
 def reset_vms(cfg: AppConfig) -> int:
+    ensure_no_live_golden_session()
     vms = _selected_vms(cfg)
     if not vms:
         source = cfg.build_selection_file

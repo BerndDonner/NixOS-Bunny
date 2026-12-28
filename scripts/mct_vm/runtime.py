@@ -112,6 +112,8 @@ def ssh_base(key: Path) -> list[str]:
         "ConnectTimeout=10",
         "-o",
         "ConnectionAttempts=1",
+        "-o", "ServerAliveInterval=30",
+        "-o", "ServerAliveCountMax=3",
         "-o",
         "StrictHostKeyChecking=no",
         "-o",
@@ -270,15 +272,19 @@ def stop_qemu(qemu: subprocess.Popen[bytes]) -> None:
 def poweroff_guest(
     *, key: Path, qemu: subprocess.Popen[bytes], timeout: int = SHUTDOWN_TIMEOUT
 ) -> None:
+    if qemu.poll() is not None:
+        raise RuntimeError("QEMU exited before guest poweroff")
     subprocess.run([*ssh_base(key), "sudo systemctl poweroff"], check=False)
     try:
-        qemu.wait(timeout=timeout)
+        status = qemu.wait(timeout=timeout)
     except subprocess.TimeoutExpired:
         stop_qemu(qemu)
         raise TimeoutError(
             f"QEMU did not exit within {timeout}s after guest poweroff; process was terminated"
         )
 
+    if status != 0:
+        raise RuntimeError(f"QEMU exited with status {status} during guest poweroff")
 
 def pid_alive(pid: int) -> bool:
     if pid <= 0:
