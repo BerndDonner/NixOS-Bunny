@@ -1,7 +1,7 @@
 # Select finalized Golden lineages; run consecutive builds for each listed architecture.
 [workflow]
 mode = "classroom"
-golden = ["amd64/golden-26.11"]
+golden = ["amd64/golden-26.11", "arm64/golden-26.11"]
 
 # Host-local locators, not baked image inputs. Defaults match Golden.
 [paths]

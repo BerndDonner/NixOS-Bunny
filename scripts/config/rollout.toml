@@ -1,7 +1,10 @@
 # School rollout and SSD staging. Mode and VM identity are baked at staging.
 [rollout]
 # Select completed export manifests (add the ARM64 classroom manifest if needed).
-sources = ["~/VirtualMashines/amd64/golden-26.11/classroom.rollout.json"]
+sources = [
+  "~/VirtualMashines/amd64/golden-26.11/classroom.rollout.json",
+  "~/VirtualMashines/arm64/golden-26.11/classroom.rollout.json",
+]
 # Dedicated directory on the mounted rollout SSD. stage-rollout replaces its
 # generated image set and copies only deployment files. The
 # root images/ directory remains the amd64 school rollout; private/ is a fully
