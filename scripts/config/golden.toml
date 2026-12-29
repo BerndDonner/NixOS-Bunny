@@ -1,6 +1,6 @@
 # Golden: new image, preparation and finalization.
 [workflow]
-arch = "amd64"
+arch = "arm64"
 
 [paths]
 # Root for architecture-separated VM images. mct-vm automatically uses
