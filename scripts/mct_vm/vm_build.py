@@ -409,14 +409,26 @@ def _system_identities(cfg: VmConfig, rows: list[CsvRow], revision: str) -> dict
     if cfg.mode == "lockdown":
         targets += [row.vm + "-prepare-" + cfg.arch for row in rows]
     encoded = json.dumps(json.dumps(targets))
+    # Nix JSON coerces an attrset containing outPath to its output string.
+    # Use a different wire key, then restore the provenance schema in Python.
     apply = ('configs: builtins.listToAttrs (map (name: let system = '
              'configs.${name}.config.system.build.toplevel; in '
-             '{ inherit name; value = { inherit (system) drvPath outPath; }; }) '
+             '{ inherit name; value = { inherit (system) drvPath; outputPath = system.outPath; }; }) '
              f'(builtins.fromJSON {encoded}))')
-    return json.loads(subprocess.check_output(
+    data = json.loads(subprocess.check_output(
         ["nix", "eval", "--no-update-lock-file", "--json",
          f"git+file://{REPO_ROOT}?rev={revision}#nixosConfigurations", "--apply", apply],
         cwd=REPO_ROOT, text=True))
+    if not isinstance(data, dict) or set(data) != set(targets):
+        raise ValueError("Invalid Nix system identity targets; expected exactly the requested configurations")
+    systems = {}
+    for target in targets:
+        value = data[target]
+        if (not isinstance(value, dict) or set(value) != {"drvPath", "outputPath"}
+                or not all(isinstance(path, str) and path for path in value.values())):
+            raise ValueError(f"Invalid Nix system identity for {target}; expected drvPath and outputPath strings")
+        systems[target] = {"drvPath": value["drvPath"], "outPath": value["outputPath"]}
+    return systems
 
 
 def _provisioning_identities(root: Path = REPO_ROOT) -> dict[str, str]:

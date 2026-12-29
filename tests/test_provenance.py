@@ -1,9 +1,12 @@
 """Artifact lineage and process safety without real images or Nix."""
 from dataclasses import replace
+import json
 from pathlib import Path
+import shutil
 import tempfile
 import subprocess
 import sys
+from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
@@ -11,6 +14,70 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 from mct_vm import config, provenance, runtime, vm_build
 from mct_vm.csv_model import CsvRow
+
+class SystemIdentityTests(unittest.TestCase):
+    def test_system_identities_retains_both_paths_for_classroom_and_lockdown(self):
+        for mode, vm in (("classroom", "bunny00"), ("lockdown", "sharky00")):
+            with self.subTest(mode=mode):
+                cfg = SimpleNamespace(arch="amd64", mode=mode)
+                row = CsvRow(1, {"vm": vm}, False)
+                targets = [f"{vm}-amd64"]
+                if mode == "lockdown":
+                    targets.append(f"{vm}-prepare-amd64")
+                payload = {target: {"drvPath": f"{target}.drv", "outputPath": target}
+                           for target in targets}
+                with patch.object(vm_build.subprocess, "check_output",
+                                  return_value=json.dumps(payload)) as evaluate:
+                    actual = vm_build._system_identities(cfg, [row], "revision")
+                self.assertEqual(actual, {
+                    target: {"drvPath": f"{target}.drv", "outPath": target}
+                    for target in targets})
+                expression = evaluate.call_args.args[0][-1]
+                self.assertIn("outputPath = system.outPath", expression)
+                for target in targets:
+                    self.assertIn(target, expression)
+
+    def test_system_identities_rejects_collapsed_or_incomplete_json(self):
+        cfg = SimpleNamespace(arch="amd64", mode="classroom")
+        row = CsvRow(1, {"vm": "bunny00"}, False)
+        target = "bunny00-amd64"
+        for payload in ("invalid", {}, {target: "output"},
+                        {target: {"outputPath": "output"}},
+                        {target: {"drvPath": "drv", "outputPath": ""}},
+                        {target: {"drvPath": 42, "outputPath": "output"}}):
+            with self.subTest(payload=payload):
+                with patch.object(vm_build.subprocess, "check_output",
+                                  return_value=json.dumps(payload)):
+                    with self.assertRaisesRegex(ValueError, "Nix system identit"):
+                        vm_build._system_identities(cfg, [row], "revision")
+
+    @unittest.skipUnless(shutil.which("nix"), "Nix not installed")
+    def test_system_identities_real_nix_json_does_not_collapse_outpath(self):
+        # Exercise the actual --apply expression against synthetic systems, not
+        # a mock of Nix's special JSON coercion for an attrset with outPath.
+        cfg = SimpleNamespace(arch="amd64", mode="lockdown")
+        row = CsvRow(1, {"vm": "sharky00"}, False)
+        fixture = '''{
+          "sharky00-amd64".config.system.build.toplevel = {
+            drvPath = "final-drv"; outPath = "final-output";
+          };
+          "sharky00-prepare-amd64".config.system.build.toplevel = {
+            drvPath = "prepare-drv"; outPath = "prepare-output";
+          };
+        }'''
+        real_check_output = subprocess.check_output
+
+        def eval_fixture(cmd, **kwargs):
+            return real_check_output([
+                "nix", "--extra-experimental-features", "nix-command", "eval", "--json",
+                "--expr", fixture, "--apply", cmd[-1]], **kwargs)
+
+        with patch.object(vm_build.subprocess, "check_output", side_effect=eval_fixture):
+            self.assertEqual(vm_build._system_identities(cfg, [row], "revision"), {
+                "sharky00-amd64": {"drvPath": "final-drv", "outPath": "final-output"},
+                "sharky00-prepare-amd64": {"drvPath": "prepare-drv", "outPath": "prepare-output"},
+            })
+
 
 class ProvenanceTests(unittest.TestCase):
     def test_artifact_identity_ignores_pc_but_not_student_or_generation(self):
