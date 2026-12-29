@@ -577,8 +577,12 @@ def build_vms(cfg: VmConfig, *, password_provider=None) -> int:
                     log_path=vm_log,
                 )
                 print(f"[{vm}] rebooting into host-specific generation...")
-                _append_log(vm_log, "$ sudo systemctl reboot")
-                reboot_guest(key=cfg.preparation_host_key, qemu=qemu)
+
+                def report_reboot(message: str) -> None:
+                    print(f"[{vm}] {message}")
+                    _append_log(vm_log, message)
+
+                reboot_guest(key=cfg.preparation_host_key, qemu=qemu, log=report_reboot)
 
                 hostname_proc = _run_logged(
                     [*ssh_base(cfg.preparation_host_key), "hostname"],

@@ -8,6 +8,8 @@ import stat
 import subprocess
 import time
 from pathlib import Path
+from typing import Callable
+from uuid import UUID
 
 
 SSH_HOST = "127.0.0.1"
@@ -184,49 +186,87 @@ def verify_ssh_login(key: Path) -> None:
         )
 
 
-def wait_for_ssh_service_down(
-    *, qemu: subprocess.Popen[bytes] | None, timeout: int = 60
-) -> None:
-    """Wait until the guest has actually stopped serving SSH.
-
-    This is needed around an in-guest reboot. QEMU's host-forwarded port remains
-    bound for the lifetime of the QEMU process, so a listening host port alone
-    cannot tell us whether the guest is down.
-    """
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if qemu is not None:
-            rc = qemu.poll()
-            if rc is not None:
-                raise RuntimeError(f"QEMU exited while waiting for guest reboot (exit {rc})")
-        if not _read_ssh_banner_once(timeout=1.0).startswith("SSH-"):
-            return
-        time.sleep(1)
-    raise TimeoutError(f"Guest SSH did not go down within {timeout}s after reboot request")
+def _guest_boot_id(ssh: list[str], *, timeout: float) -> str:
+    proc = subprocess.run(
+        [*ssh, "cat /proc/sys/kernel/random/boot_id"],
+        capture_output=True, text=True, check=False, timeout=timeout,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(f"SSH boot-ID probe exited {proc.returncode}: {proc.stderr.strip()}")
+    try:
+        return str(UUID(proc.stdout.strip()))
+    except ValueError as exc:
+        raise RuntimeError("Guest returned an invalid boot ID") from exc
 
 
 def reboot_guest(
     *,
     key: Path,
     qemu: subprocess.Popen[bytes],
-    down_timeout: int = 60,
-    up_timeout: int = SSH_READY_TIMEOUT,
+    timeout: int = SSH_READY_TIMEOUT,
+    log: Callable[[str], None] = print,
 ) -> None:
-    """Reboot the guest and wait for a complete down/up SSH cycle.
+    """Reboot the guest and prove a new boot over authenticated SSH.
 
-    ``nixos-rebuild switch`` can write a new hostname without changing the
-    running kernel's hostname. Per-VM provisioning therefore needs a real reboot before
-    provisioning and validation continue.
+    SSH may already be available again when the reboot request returns. A down/up
+    observation is therefore neither necessary nor sufficient to prove a reboot.
+    Compare Linux boot IDs instead; the caller still checks hostname and system.
     """
-    subprocess.run(
-        [*ssh_base(key), "sudo systemctl reboot"],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        check=False,
-    )
-    wait_for_ssh_service_down(qemu=qemu, timeout=down_timeout)
-    wait_for_ssh_service(qemu=qemu, timeout=up_timeout)
-    verify_ssh_login(key)
+    if timeout <= 0:
+        raise ValueError("Reboot timeout must be positive")
+    ssh = ssh_base(key)
+
+    def require_running() -> None:
+        rc = qemu.poll()
+        if rc is not None:
+            raise RuntimeError(f"QEMU exited while waiting for guest reboot (exit {rc})")
+
+    require_running()
+    previous = _guest_boot_id(ssh, timeout=10)
+    log(f"Guest reboot: previous boot ID {previous}; requesting sudo -n systemctl reboot")
+    started = time.monotonic()
+    deadline = started + timeout
+    try:
+        proc = subprocess.run(
+            [*ssh, "sudo -n systemctl reboot"],
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+            check=False, timeout=min(30, timeout),
+        )
+    except subprocess.TimeoutExpired as exc:
+        output = exc.output or ""
+        if isinstance(output, bytes):
+            output = output.decode(errors="replace")
+        log(f"Reboot request SSH timed out after {time.monotonic() - started:.1f}s; checking boot ID"
+            + (f": {output.strip()}" if output.strip() else ""))
+    else:
+        output = (proc.stdout or "").strip()
+        log(f"Reboot request SSH exit {proc.returncode} after {time.monotonic() - started:.1f}s"
+            + (f": {output}" if output else ""))
+        # 255 can mean the connection was interrupted by a successful reboot.
+        # Neither that status nor a timed-out SSH request proves failure/success.
+        if proc.returncode not in (0, 255):
+            raise RuntimeError(f"Guest reboot request failed (exit {proc.returncode}): {output}")
+
+    last_observation = "no authenticated boot ID received after the request"
+    while (remaining := deadline - time.monotonic()) > 0:
+        require_running()
+        try:
+            current = _guest_boot_id(ssh, timeout=min(10, remaining))
+        except subprocess.TimeoutExpired:
+            last_observation = "Authenticated boot-ID probe timed out"
+        except RuntimeError as exc:
+            last_observation = str(exc)
+        else:
+            if current != previous:
+                require_running()
+                log(f"Guest reboot verified after {time.monotonic() - started:.1f}s: {previous} -> {current}")
+                return
+            last_observation = f"boot ID still {previous}"
+        if (remaining := deadline - time.monotonic()) > 0:
+            time.sleep(min(2, remaining))
+    message = f"Guest reboot not verified within {timeout}s; last observation: {last_observation}"
+    log(message)
+    raise TimeoutError(message)
 
 
 def remote_script_command(key: Path, args: list[str]) -> list[str]:
