@@ -6,7 +6,11 @@ id, profile
 04, windows-amd64
 05, macos-arm64
 06, windows-amd64
-10, windows-amd64 
+10, windows-amd64
+11, windows-amd64
+12, windows-amd64
+13, windows-amd64
 14, macos-arm64
 15, windows-amd64
 16, windows-amd64
+17, windows-amd64
